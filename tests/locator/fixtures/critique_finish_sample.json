@@ -4,13 +4,13 @@
   "run_id": "fin_0123456789abcdef0123456789abcdef",
   "state": "succeeded",
   "outcome": "unverified",
-  "summary": "Found 1 proven defect in the working-tree change.",
+  "summary": "1 defect with inspection-only evidence in the working-tree change; not independently verified.",
   "issues": [
     {
       "id": "issue_1",
-      "title": "delete_blob returns a name although annotated -> None",
-      "impact": "Callers receive a str where the signature promises None; a type checker or caller relying on the contract breaks.",
-      "violated_criterion": "test",
+      "title": "delete_blob is annotated -> None but returns a value",
+      "impact": "The function returns the blob name although its signature promises None, so callers and type checkers see a contract mismatch.",
+      "violated_criterion": "Return values must match the declared function signature.",
       "evidence_level": "inspection_only",
       "confidence": 0.8,
       "repair_state": "not_requested"
@@ -30,7 +30,7 @@
     "cost_cents": 0,
     "critique_checks": 0,
     "critique_check_cost_cents": 0,
-    "model_billing": "customer_runtime"
+    "model_billing": "unknown"
   },
   "review_focus": [
     "general"

@@ -89,6 +89,28 @@ Observed top-level keys (real run, failure case; saved as `tests/locator/fixture
 - **Pass/fail field: `outcome`** (plus process exit code). Outcome -> exit code: verified 0, no_proven_defect 0, repaired_verified 0, repair_ready 2, partially_repaired 3, decision_required 3, unverified 4, repair_rejected 4, infrastructure_error 5. Treat `outcome in {verified, no_proven_defect}` (exit 0) as pass; `unverified` (with issues) as defects found; `infrastructure_error`/exit 5 as tool failure, not a verdict. `quick`/`finish` print the JSON to stdout even on non-zero exit; progress goes to stderr.
 - `tests/locator/fixtures/critique_finish_sample.json` is **ASSUMED, NOT OBSERVED**: hand-written from the source zod schema (`finishResultSchema`), carries a `_fixture_note` key saying so. The exact `outcome` Critique emits when it finds a defect, and real issue text, are unverified.
 
+## Critique: Data egress (on-prem constraint)  -- READ BEFORE ADOPTING
+
+Determined from the installed package source (`dist/cli.js`, `dist/chunk-*.js`) only. No run reached a model, I did not sign in, and I did not obtain keys, so nothing below was observed on the wire.
+
+- **Inference is NOT local.** The "local engine" only means the review agent (bundled opencode 1.18.15) runs on this machine. For its model calls, the CLI writes an opencode config whose provider `baseURL` is `<api_url>/api/v1` (OpenAI-compatible chat completions), with `api_url` defaulting to `https://critique.sh` (config `api_url`, overridable by env `CRITIQUE_API_URL`) and the bearer being the `crt_` key. So every prompt is sent to Critique's hosted inference service (`critique.sh`), which then calls a model such as DeepSeek.
+- **What goes into the prompts (from source):**
+  - `critique quick` ("Quick pass", tool-free): the change capsule only = the git diff against the base ref (`git diff --binary`, size-capped) plus the content of safe untracked files (count and size caps), plus changed paths, intent and constraints. The quick prompt says "Do not call tools, read repository files".
+  - `critique finish` / `review` (tool-enabled stages): the same capsule, AND the reviewer agent can read the rest of the repository with tools in an isolated reconstruction of the whole repo ("The diff locates change; it does not limit inspection", README). Any file the agent reads is returned to the model, so file contents beyond the diff can reach `critique.sh`. Webfetch/websearch are denied in the managed local config.
+  - The capsule also records `git remote get-url origin` and the branch name. Known secret values are redacted from some outputs (`redactSecrets`), which is not a guarantee.
+- **Account sync:** `account_sync` ("Run `critique login` to show local reviews in Account") implies run metadata/results can be uploaded to the user's Critique account once logged in. Details UNKNOWN.
+- **Cloud engine** (`--engine cloud`, `critique cloud`) uploads a workspace archive to a remote sandbox. Must never be used.
+- **UNKNOWN (could not be determined without signing in):** retention/training policy of `critique.sh`; whether `CRITIQUE_API_URL` can be pointed at a self-hosted, OpenAI-compatible gateway that honours the managed-inference contract (model ids come from Critique's own catalog `resolveInferenceModel`, so a generic on-prem endpoint is unlikely to work unmodified); whether anything is sent besides the prompts (telemetry). Checked: config defaults, provider routing (`resolveFinishProvider`), managed config builder, capsule builder, README.
+- **"No BYO key (DeepSeek / Azure OpenAI)" is a SOURCE-BASED conclusion, not an observed run.** Source says local runs use managed (Critique sign-in) billing, `byokAvailable: false`, and "BYOK keys stay in the web app and are available only through the server-side proxy." I never tried a provider key.
+- **Implication:** Critique 0.3.0 in this form conflicts with "whole repo never goes to an LLM / everything on-prem" unless (a) it is restricted to `quick` on non-sensitive diffs, or (b) the team confirms an on-prem inference endpoint with the vendor. Flag for the controller before building the wrapper.
+
+## Guidance for the wrapper task
+
+- Parse the JSON tolerantly: ignore unknown keys (including `_fixture_note` and `account_sync`), treat missing optional keys as defaults, never fail on extra fields.
+- Derive pass/fail from process exit code AND `outcome` together (exit 0 + `verified`/`no_proven_defect` = pass; 2-4 = findings/unverified; 5 or `infrastructure_error` = tool failure, not a verdict). Do not infer a pass from an empty `issues` alone (the observed failure run also had `issues: []`).
+- Never pass `--engine` and never invoke the `cloud` subcommand.
+- Revalidate the schema and `critique_finish_sample.json` against a real run once credentials and the data-egress question are resolved; until then the sample is ASSUMED.
+
 ## Fixture
 
 `tests/locator/fixtures/functions_app/`: `host.json`, `function_app.py` (HTTP `upload` + timer `cleanup`, imports `helpers.storage.save_blob`), `helpers/__init__.py`, `helpers/storage.py`, `requirements.txt`. No `.env`.
