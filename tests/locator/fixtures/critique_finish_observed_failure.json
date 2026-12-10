@@ -1,0 +1,51 @@
+{
+  "_fixture_note": "OBSERVED (real output of `critique quick --json`, critique 0.3.0, local engine, no Critique sign-in). Failure case: outcome=infrastructure_error, exit code 5. See spikes/repowise_spike.md.",
+  "schema_version": "finish.v1",
+  "run_id": "fin_f24a2dd05e284ca3bf9891add99606da",
+  "state": "failed",
+  "outcome": "infrastructure_error",
+  "summary": "Critique could not start an independent finish run.",
+  "issues": [],
+  "patch_artifact": null,
+  "proof_artifact": null,
+  "repair_package_artifact": null,
+  "changed_paths": [
+    "helpers/storage.py"
+  ],
+  "applied": false,
+  "resume_token": null,
+  "limitations": [
+    {
+      "code": "infrastructure_failure",
+      "message": "Unexpected server error. Check server logs for details."
+    }
+  ],
+  "usage": {
+    "seconds": 1,
+    "cost_cents": 0,
+    "critique_checks": 0,
+    "critique_check_cost_cents": 0,
+    "model_billing": "unknown"
+  },
+  "review_focus": [
+    "general"
+  ],
+  "review_methodologies": [
+    {
+      "id": "correctness",
+      "status": "selected"
+    },
+    {
+      "id": "test-quality",
+      "status": "selected"
+    },
+    {
+      "id": "python",
+      "status": "selected"
+    }
+  ],
+  "account_sync": {
+    "state": "not_configured",
+    "detail": "Run `critique login` to show local reviews in Account."
+  }
+}

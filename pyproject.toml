@@ -11,7 +11,11 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8", "httpx>=0.27"]
+dev = [
+    "pytest>=8",
+    "httpx>=0.27",
+    "repowise>=0.64.0",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

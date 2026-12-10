@@ -1,0 +1,52 @@
+{
+  "_fixture_note": "ASSUMED, NOT OBSERVED. Hand-written from the finish.v1 zod schema found in @critiquedotsh/cli 0.3.0 dist (finishResultSchema/finishIssueSchema). A real findings-bearing run was not possible without Critique sign-in. Verify against a real run before relying on field values. See spikes/repowise_spike.md.",
+  "schema_version": "finish.v1",
+  "run_id": "fin_0123456789abcdef0123456789abcdef",
+  "state": "succeeded",
+  "outcome": "unverified",
+  "summary": "Found 1 proven defect in the working-tree change.",
+  "issues": [
+    {
+      "id": "issue_1",
+      "title": "delete_blob returns a name although annotated -> None",
+      "impact": "Callers receive a str where the signature promises None; a type checker or caller relying on the contract breaks.",
+      "violated_criterion": "test",
+      "evidence_level": "inspection_only",
+      "confidence": 0.8,
+      "repair_state": "not_requested"
+    }
+  ],
+  "patch_artifact": null,
+  "proof_artifact": "art_0123456789abcdef",
+  "repair_package_artifact": null,
+  "changed_paths": [
+    "helpers/storage.py"
+  ],
+  "applied": false,
+  "resume_token": null,
+  "limitations": [],
+  "usage": {
+    "seconds": 42,
+    "cost_cents": 0,
+    "critique_checks": 0,
+    "critique_check_cost_cents": 0,
+    "model_billing": "customer_runtime"
+  },
+  "review_focus": [
+    "general"
+  ],
+  "review_methodologies": [
+    {
+      "id": "correctness",
+      "status": "selected"
+    },
+    {
+      "id": "python",
+      "status": "selected"
+    }
+  ],
+  "account_sync": {
+    "state": "not_configured",
+    "detail": "Run `critique login` to show local reviews in Account."
+  }
+}
