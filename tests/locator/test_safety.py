@@ -67,3 +67,13 @@ def test_missing_file_unreadable(tmp_path: Path):
 
 def test_directory_unreadable(tmp_path: Path):
     assert is_readable(tmp_path) is False
+
+
+def test_symlink_unreadable(tmp_path: Path):
+    target = tmp_path / "real.txt"
+    target.write_text("hello\n")
+    link = tmp_path / "link.txt"
+    link.symlink_to(target)
+
+    assert is_readable(target) is True
+    assert is_readable(link) is False

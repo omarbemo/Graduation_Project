@@ -1,0 +1,10 @@
+name: deploy
+on: [push]
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Azure/functions-action@v1
+        with:
+          app-name: orders-func
