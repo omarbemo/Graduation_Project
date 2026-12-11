@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
+import logging
 import os
 import re
 import shutil
@@ -12,6 +14,8 @@ from typing import Any, Protocol
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+
+log = logging.getLogger(__name__)
 
 _ENV = {"REPOWISE_OFFLINE": "1", "REPOWISE_TELEMETRY_DISABLED": "1"}
 _INDEX_MARKER = Path(".repowise") / "wiki.db"
@@ -83,38 +87,56 @@ def dependencies_from_payload(payload: Any, path: str) -> list[str]:
     return out
 
 
+def _run_sync(coro):
+    """Run a coroutine to completion, even when called inside a running loop."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
+
+
 class RepowiseGraph:
-    def __init__(self, repo: Path):
+    def __init__(self, repo: Path, timeout_s: float = 30.0):
         self.repo = Path(repo)
-        self._available: bool | None = None
+        self.timeout_s = timeout_s
+        self._available: bool | None = None  # cached only when definitive or True
 
-    def available(self) -> bool:
-        if self._available is None:
-            self._available = self._probe()
-        return self._available
-
-    def _probe(self) -> bool:
+    def _definitely_unavailable(self) -> bool:
         if repowise_executable() is None or not (self.repo / _INDEX_MARKER).is_file():
-            return False
+            return True
         try:
             state = json.loads((self.repo / ".repowise" / "state.json").read_text())
-            if state.get("total_pages") == 0:
-                return False
+            return state.get("total_pages") == 0
         except (OSError, ValueError):
-            pass
-        try:
-            asyncio.run(self._with_session(self._ping))
-        except Exception:
             return False
+
+    def available(self) -> bool:
+        if self._available is not None:
+            return self._available
+        if self._definitely_unavailable():
+            self._available = False
+            return False
+        try:
+            self._run(self._with_session(self._ping))
+        except Exception as exc:  # transient: do not cache, retry next call
+            log.warning("repowise unavailable for %s: %r", self.repo, exc)
+            return False
+        self._available = True
         return True
 
     def neighbors(self, path: str, depth: int = 1) -> list[tuple[str, str]]:
         if not self.available():
             return []
         try:
-            return asyncio.run(self._with_session(lambda s: self._bfs(s, _norm(path), depth)))
-        except Exception:
+            return self._run(self._with_session(lambda s: self._bfs(s, _norm(path), depth)))
+        except Exception as exc:
+            log.warning("repowise neighbors(%s) failed: %r", path, exc)
             return []
+
+    def _run(self, coro):
+        return _run_sync(asyncio.wait_for(coro, self.timeout_s))
 
     async def _with_session(self, fn):
         exe = repowise_executable()

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import shutil
@@ -92,3 +93,103 @@ def test_repowise_neighbors(tmp_path):
     # depth 2 from the entry file never returns the start path
     assert "function_app.py" not in [p for p, _ in g.neighbors("function_app.py", depth=2)]
     assert g.neighbors("does_not_exist.py") == []
+
+
+class _Res:
+    isError = False
+
+    def __init__(self, payload):
+        self.content = [type("C", (), {"text": json.dumps(payload)})()]
+
+
+class _FakeSession:
+    """Cycle A -> B -> C -> D -> A."""
+
+    imports = {"A": ["B"], "B": ["C"], "C": ["D"], "D": ["A"]}
+
+    async def call_tool(self, name, args):
+        path, inc = args["targets"][0], args["include"][0]
+        if inc == "full_doc":
+            md = "## Depends on\n\n" + "".join(f"- `{p}`\n" for p in self.imports[path])
+            return _Res({"targets": {path: {"docs": {"content_md": md}}}})
+        callers = [{"file": k} for k, v in self.imports.items() if path in v]
+        return _Res({"targets": {path: {"callers": callers}}})
+
+
+def _bfs(start, depth):
+    g = RepowiseGraph(Path("."))
+    return asyncio.run(g._bfs(_FakeSession(), start, depth))
+
+
+def test_bfs_depth_zero_is_empty():
+    assert _bfs("A", 0) == []
+
+
+def test_bfs_depth_one_direct_only():
+    assert sorted(_bfs("A", 1)) == [("B", "imports"), ("D", "imported_by")]
+
+
+def test_bfs_depth_two_expands_dedups_and_excludes_start():
+    res = _bfs("A", 2)
+    paths = [p for p, _ in res]
+    assert sorted(paths) == ["B", "C", "D"]
+    assert len(paths) == len(set(paths))
+    assert "A" not in paths
+    assert ("C", "imports") in res
+
+
+def _indexed(tmp_path, monkeypatch):
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "wiki.db").write_bytes(b"x")
+    monkeypatch.setattr("ai_service.locator.graph.repowise_executable", lambda: "/bin/true")
+
+
+def test_timeout_returns_empty_and_unavailable(tmp_path, monkeypatch):
+    _indexed(tmp_path, monkeypatch)
+    g = RepowiseGraph(tmp_path, timeout_s=0.05)
+
+    async def hang(fn):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(g, "_with_session", hang)
+    assert g.available() is False
+    assert g.neighbors("a.py") == []
+
+
+def test_transient_failure_is_retried(tmp_path, monkeypatch):
+    _indexed(tmp_path, monkeypatch)
+    g = RepowiseGraph(tmp_path)
+    calls = []
+
+    async def flaky(fn):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("slow start")
+
+    monkeypatch.setattr(g, "_with_session", flaky)
+    assert g.available() is False
+    assert g.available() is True
+    assert g.available() is True
+    assert len(calls) == 2  # success is cached
+
+
+def test_definitive_failure_is_cached(tmp_path, monkeypatch):
+    g = RepowiseGraph(tmp_path)  # no index
+    assert g.available() is False
+    _indexed(tmp_path, monkeypatch)
+    assert g.available() is False  # cached negative
+
+
+def test_available_inside_running_loop(tmp_path, monkeypatch):
+    _indexed(tmp_path, monkeypatch)
+    g = RepowiseGraph(tmp_path)
+
+    async def ok(fn):
+        return None
+
+    monkeypatch.setattr(g, "_with_session", ok)
+
+    async def main():
+        return g.available()
+
+    assert asyncio.run(main()) is True
