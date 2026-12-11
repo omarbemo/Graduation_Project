@@ -40,6 +40,12 @@ walks a repo: it indexes only the file list you pass to `sync`.
 - `sync` chunks files (40 lines, 8 overlap), skips binary files, and tracks size,
   mtime and SHA-256 in a manifest so unchanged files cost nothing. A change of
   embedder, dimension or chunker version rebuilds the index.
+- First index time: the local ONNX embedder does about 21 chunks/s on a laptop CPU,
+  so a 50 MB repo (about 45k chunks) takes roughly 35 to 45 minutes. Later syncs
+  re-embed only changed files.
+- Progress is checkpointed: the manifest is saved after every embedded batch, so a
+  sync that is killed resumes with the files it had not finished.
+- The index folder and its `manifests/` folder are created with mode 0700.
 - `search` returns `SearchHit(path, start, end, score)` with 1-based inclusive lines.
 - It stores no text: Qdrant holds only `{path, start, end, sha256}` per chunk. The
   reranker gets its text from your `read_lines` callback (without it, no rerank).
