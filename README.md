@@ -1,0 +1,290 @@
+# Resource-to-Code Locator
+
+Given one Azure resource (as JSON from our backend) and a local checkout of a customer repo, the locator returns the files in that repo that define, deploy or implement that resource. Every file comes with evidence explaining why it was picked.
+
+Example: for the Function App `orders-func`, it returns the GitHub workflow that deploys it, `function_app.py`, `host.json`, and the helpers they import. Each file has a score and the reasons behind it.
+
+This feeds the next step of the product, where an AI edits those files (for example "convert this VM to Azure Functions") and a human approves the diff.
+
+---
+
+## 1. Quick start (5 minutes, no Azure, no API key)
+
+You don't need an Azure account or a real customer repo. The resource is just JSON, and the test fixtures include a sample repo.
+
+### Prerequisites
+
+| Tool | Why | Install (macOS) |
+|------|-----|-----------------|
+| Python 3.11+ | runtime | `brew install python@3.12` |
+| [uv](https://docs.astral.sh/uv/) | dependencies and running everything | `brew install uv` |
+| ripgrep (`rg`) | the anchor search shells out to it | `brew install ripgrep` |
+| git | | already installed |
+
+Check: `rg --version` must print a version. Without `rg`, every locate call fails with a 503 "ripgrep unavailable".
+
+### Install and test
+
+```bash
+git clone <repo-url> resoure_locater
+cd resoure_locater
+uv sync                 # creates .venv and installs app + dev dependencies
+uv run pytest -q        # expect: 115 passed, 1 deselected
+```
+
+The deselected test is the integration test, which needs a real Repowise index (see section 5).
+
+### Run the demo
+
+```bash
+uv run python scripts/demo.py
+```
+
+This copies `tests/locator/fixtures/functions_app` to a temp folder, pretends the resource is a Function App named `orders-func`, and prints the result as JSON. It uses a fake LLM, so it runs offline and costs nothing.
+
+You should see `"reason": "ok"`, `.github/workflows/deploy.yml` ranked first, then `function_app.py` and `host.json`.
+
+Try a name that doesn't exist:
+
+```bash
+uv run python scripts/demo.py --name nothing-here
+# -> "files": [], "reason": "no_anchor"
+```
+
+---
+
+## 2. Running with a real LLM
+
+The fake LLM keeps the ranked anchor results unchanged. A real model reads files through tools and keeps only the files it can justify, adding a one-line reason to each.
+
+### Option A: Groq (free tier, hosted)
+
+1. Create a key at https://console.groq.com, under API Keys.
+2. Put the key in a `.env` file at the project root:
+   ```bash
+   cp .env.example .env
+   # edit .env so the line reads: GROQ_API_KEY=gsk_your_key
+   ```
+   `.env` is gitignored. Never commit it, paste it in chat, or put it on the command line.
+3. See which models your key can use, then run:
+   ```bash
+   uv run --with langchain-groq python scripts/demo.py --list-models
+   uv run --with langchain-groq python scripts/demo.py --llm groq --model qwen/qwen3.8-27b
+   ```
+
+Model notes from testing:
+- `qwen/qwen3.8-27b` works.
+- `openai/gpt-oss-120b` and `gpt-oss-20b` fail with `tool_use_failed`. They try native tool calls, which our plain-text protocol doesn't use (see section 7).
+- The script's default Groq model, `llama-3.3-70b-versatile`, may not be available on your key, so always pass `--model`.
+
+### Option B: Ollama (local, no key, nothing leaves your machine)
+
+```bash
+brew install ollama && ollama serve &   # or install the desktop app
+ollama pull llama3.1
+uv run --with langchain-ollama python scripts/demo.py --llm ollama
+```
+
+This path has not been tested yet.
+
+### Demo flags
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `--llm fake\|groq\|ollama` | `fake` | which model |
+| `--model <id>` | per provider | model id |
+| `--list-models` | | Groq only: print model ids and exit |
+| `--repo <path>` | sample repo copy | run on your own folder |
+| `--name <name>` | `orders-func` | the resource name to look for |
+| `--intent "<text>"` | `convert VM to Azure Functions` | change intent passed to the agent |
+
+To try it on any project of yours, put an invented resource name into a config, workflow or Terraform file, then run `--repo ~/path/to/project --name that-name`.
+
+---
+
+## 3. How it works
+
+```
+resource JSON ──► anchors ──► ripgrep search ──► graph expand ──► LLM agent ──► finalize ──► files + evidence
+                 (names,      (deterministic,    (Repowise,       (read-only,
+                  globs)       scored)            optional)        ≤25 steps)
+```
+
+The pipeline is a LangGraph `StateGraph` defined in `ai_service/locator/agent.py` (`locate()`).
+
+1. **Anchors** (`anchors.py`). From the resource we build:
+   - search **terms**: the resource name, the resource group, and tag values longer than 3 characters;
+   - file **globs** for its category (`function_app`, `app_service`, `virtual_machine`) plus IaC globs (`*.tf`, `*.bicep`, `azuredeploy*.json`, `.github/workflows/*.yml`).
+2. **Anchor search** (`search.py`). ripgrep finds term matches (+1.0 per term, with an extra bonus when the name appears in an IaC file) and glob matches (+0.5).
+   - **Hard rule:** if the resource *name* is not found anywhere (in file contents or a folder name), the result is `no_anchor` with zero files and the LLM is never called. Glob or tag hits alone are guesses.
+3. **Graph expand** (`graph.py`). If the repo has a Repowise index, we add the files that import, or are imported by, the top 10 candidates (+0.3 each). Without an index we skip this step and report `graph_used: false`.
+4. **Proximity** (in `agent.py`). In monorepos, files near a name hit get +1.0. Unrelated glob-only files are dropped when the name is clearly localised to one service folder.
+5. **Agent.** The LLM sees the top 40 candidates (paths, scores and short evidence labels, never file contents). It can call `read_file` (max 200 lines), `grep` and `list_dir`, all read-only and confined to the repo. It replies in plain JSON, one object per turn, and ends with `{"final": [{"path", "reason"}]}`.
+6. **Finalize.** If the agent kept files, those are the result, each with +1.0 and an `agent_read` evidence item. If it kept nothing or hit the 25-step cap, we return the ranked candidates (`reason: step_cap` in the cap case). At most 50 files are returned.
+
+### Output
+
+```json
+{
+  "resource_id": "res-001",
+  "graph_used": false,
+  "reason": "ok",
+  "files": [
+    {
+      "path": ".github/workflows/deploy.yml",
+      "score": 3.5,
+      "evidence": [
+        {"kind": "anchor_match", "detail": "term 'orders-func': app-name: orders-func", "line": 12}
+      ]
+    }
+  ]
+}
+```
+
+`reason` is one of `ok`, `no_anchor` or `step_cap`. Evidence `kind` is one of `anchor_match`, `graph_edge` or `agent_read`.
+
+### Safety rules
+
+Customer code is sensitive, so these rules exist on purpose. Don't loosen them without discussing it first.
+
+- Never read: `.env*`, `*.pem`, `*.key`, `*.pfx`, `*secret*`, binaries, files over 1 MB, or symlinks (`safety.py`).
+- `local.settings.json` and `appsettings*.json` are never searched or read. They can still be returned on a file-name match alone.
+- Agent tools reject absolute paths, `..` and symlinked paths.
+- The Repowise subprocess gets an allowlisted environment, so no credentials leak into it.
+- `/locate` only accepts repos under `LOCATOR_REPO_ROOT`.
+
+---
+
+## 4. Running the HTTP service
+
+The FastAPI app lives in `ai_service/main.py` (`create_app(llm=...)`). **The app does not build an LLM by itself.** The host service passes one in. Without one, `/locate` returns 503 "LLM not configured".
+
+For local testing, create `server.py` in the project root (don't commit it):
+
+```python
+from ai_service.main import create_app
+from scripts.demo import make_llm
+
+app = create_app(llm=make_llm("fake"))          # or make_llm("groq", "qwen/qwen3.8-27b")
+```
+
+```bash
+export LOCATOR_REPO_ROOT=$HOME/checkouts      # repo_path must be inside this folder
+uv run --with uvicorn uvicorn server:app --reload
+# for groq: uv run --with uvicorn --with langchain-groq uvicorn server:app --reload
+```
+
+Open http://localhost:8000/docs for a clickable form, or use curl:
+
+```bash
+curl -s -X POST localhost:8000/locate -H 'content-type: application/json' -d '{
+  "resource": {
+    "id": "res-001",
+    "azureResourceId": "/subscriptions/000/resourceGroups/prod-rg/providers/Microsoft.Web/sites/orders-func",
+    "name": "orders-func",
+    "type": "Microsoft.Web/sites",
+    "category": "function_app",
+    "resourceGroup": "prod-rg",
+    "region": "westeurope",
+    "tags": {}
+  },
+  "repo_path": "'"$HOME"'/checkouts/my-repo",
+  "change_intent": "convert VM to Azure Functions"
+}'
+```
+
+The `resource` shape is our backend's resource JSON (see `tests/locator/fixtures/resource_func.json`). Required fields: `id`, `azureResourceId`, `name`, `type`, `category`, `resourceGroup`, `region`. `tags` and `properties` are optional. Other fields such as `metrics` are ignored.
+
+### Endpoints
+
+| Endpoint | Body | Success | Errors |
+|----------|------|---------|--------|
+| `POST /locate` | `resource`, `repo_path`, `change_intent` | `LocatorResult` | 400 repo outside root, not a directory, or `LOCATOR_REPO_ROOT` unset · 422 bad resource · 503 no LLM or ripgrep failure |
+| `POST /review` | `repo_path`, `intent` | `{passed, findings, raw}` | 503 Critique disabled · 502 Critique failed |
+
+### Environment variables
+
+| Variable | Used by | Meaning |
+|----------|---------|---------|
+| `LOCATOR_REPO_ROOT` | API | required; allowed parent folder for `repo_path` |
+| `LOCATOR_CRITIQUE_ENABLED` | `/review` | must be `1` to enable Critique (off by default, see section 6) |
+| `LOCATOR_CRITIQUE_BIN` | `/review` | optional path to the `critique` binary |
+| `GROQ_API_KEY` | `scripts/demo.py` only | read from `.env` |
+
+---
+
+## 5. Optional: the code graph (Repowise)
+
+Repowise indexes a repo's imports so the locator can add related files. It's installed as a dev dependency. Indexing runs offline and needs no LLM, but the repo must be a git repo:
+
+```bash
+cd /path/to/repo
+REPOWISE_OFFLINE=1 REPOWISE_TELEMETRY_DISABLED=1 uv run --project /path/to/resoure_locater repowise init . \
+  --no-prose --no-editor-setup --no-hook --no-distill-hook \
+  --no-claude-md --no-agents --no-codex --no-workspace -y
+```
+
+This creates `.repowise/` in that repo. The locator detects it (`.repowise/wiki.db`) and sets `graph_used: true`. To run the integration test:
+
+```bash
+uv run pytest -m integration
+```
+
+See `spikes/repowise_spike.md` for the details we found while evaluating it.
+
+---
+
+## 6. Optional: diff review (Critique)
+
+`/review` runs the [Critique](https://critique.sh) CLI on the AI-edited diff before a human approves it.
+
+**Warning:** Critique sends the diff and repo files to critique.sh. That breaks our "customer code stays on-prem" rule, so it is **off by default** and stays off until the team decides. To try it on your own code only:
+
+```bash
+npm i -g @critiquedotsh/cli      # then sign in to Critique
+export LOCATOR_CRITIQUE_ENABLED=1
+```
+
+The output parser was written against a hand-made sample marked ASSUMED (`tests/locator/fixtures/critique_finish_sample.json`). It needs checking against real output.
+
+---
+
+## 7. Project layout
+
+```
+ai_service/
+  main.py               FastAPI app factory: create_app(llm=...)
+  locator/
+    models.py           ResourceContext, Evidence, FileCandidate, LocatorResult
+    anchors.py          resource -> search terms + file globs
+    safety.py           is_readable(): secret/binary/size/symlink filter
+    search.py           ripgrep anchor search + scoring
+    graph.py            RepoGraph protocol, NullGraph, RepowiseGraph (MCP over stdio)
+    agent.py            locate(): LangGraph pipeline, agent tools, ranking
+    review.py           Critique wrapper
+    api.py              /locate and /review routes
+scripts/demo.py         try it locally with fake / Groq / Ollama models
+spikes/repowise_spike.md  research notes: Repowise + Critique
+tests/locator/          tests + fixture repos (functions_app, monorepo, nested_app)
+```
+
+Notes for working on the code:
+- Tests use LangChain's `FakeListChatModel` with scripted replies, so they never need a network or a key. Follow that pattern in new agent tests.
+- `tests/locator/fixtures/functions_app/.env` is a deliberately committed fake secret. It checks that the safety filter skips `.env` files.
+- Scoring constants sit at the top of `search.py` and `agent.py`. Change them together with the tests.
+
+---
+
+## 8. What's missing (next work)
+
+In priority order:
+
+1. **Handle LLM provider errors.** A provider error (like the gpt-oss `tool_use_failed`) currently crashes the run, and the API returns 500. It should count as a step, send a correction, and fall back to the ranked candidates. Small change in `agent_node`.
+2. **Evaluate on real repos.** All tests use tiny fixtures, so we don't know real precision and recall yet. Build a labeled set (3–5 real IaC + app repos, about 20 resources with hand-picked correct files) and a `scripts/eval.py` that reports precision, recall and the `no_anchor` rate. Tune scoring from that.
+3. **Support native tool-calling.** Use `llm.bind_tools(...)` when the model supports it, and keep the plain-JSON protocol as a fallback for on-prem models.
+4. **Host integration.**
+   - Build the LLM from config (provider, model, key).
+   - Clone or update the customer repo under `LOCATOR_REPO_ROOT` (shallow vs full clone is still undecided).
+   - Repowise index lifecycle: index on clone, re-index on a new commit SHA.
+5. **Critique decision.** Either accept the egress and verify against real output, or replace it with an on-prem LLM review.
+6. **Production basics:** auth on the endpoints, structured logging and tracing of agent steps, tokens and latency, a Dockerfile (it must include `rg`), CI, and timing tests on large monorepos.
