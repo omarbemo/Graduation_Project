@@ -24,6 +24,8 @@ GRAPH_SCORE = 0.3
 PROXIMITY_BONUS = 1.0
 AGENT_SCORE = 1.0
 PROMPT_CANDIDATES = 40
+MAX_RESULT_FILES = 50
+MAX_REASON_CHARS = 200
 
 PROTOCOL = """You locate the source files that implement an Azure resource. You are read-only.
 Reply with exactly ONE JSON object per turn and nothing else:
@@ -171,7 +173,10 @@ def _valid_final(value: Any) -> list[dict]:
     if not isinstance(value, list):
         return []
     return [
-        {"path": item["path"].strip(), "reason": str(item.get("reason", "")).strip()}
+        {
+            "path": item["path"].strip(),
+            "reason": str(item.get("reason", "")).strip()[:MAX_REASON_CHARS],
+        }
         for item in value
         if isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"].strip()
     ]
@@ -232,6 +237,10 @@ def _apply_proximity(candidates: list[FileCandidate], name: str) -> list[FileCan
 
 def _sorted(candidates: list[FileCandidate]) -> list[FileCandidate]:
     return sorted(candidates, key=lambda c: (-c.score, c.path))
+
+
+def _top(candidates: list[FileCandidate]) -> list[FileCandidate]:
+    return _sorted(candidates)[:MAX_RESULT_FILES]
 
 
 def _evidence_label(e: Evidence) -> str:
@@ -332,7 +341,7 @@ def locate(
         candidates = state["candidates"]
         kept = state.get("kept")
         if state["reason"] == "step_cap" or not kept:
-            return {"candidates": _sorted(candidates)}
+            return {"candidates": _top(candidates)}
         by_path = {c.path: c for c in candidates}
         allowed = set(by_path) | set(state.get("reads") or [])
         result: dict[str, FileCandidate] = {}
@@ -347,7 +356,7 @@ def locate(
                 score=(old.score if old else 0.0) + AGENT_SCORE,
                 evidence=(old.evidence if old else []) + [ev],
             )
-        return {"candidates": _sorted(list(result.values()) or candidates)}
+        return {"candidates": _top(list(result.values()) or candidates)}
 
     builder = StateGraph(State)
     builder.add_node("anchors", anchors_node)

@@ -36,7 +36,9 @@ def test_parse_sample(enabled, monkeypatch, tmp_path):
     assert result.passed is False
     assert result.raw == SAMPLE
     argv, kwargs = calls[0]
-    assert argv == ["/usr/bin/critique", "finish", "--intent", "add delete_blob", "--json"]
+    assert argv == [
+        "/usr/bin/critique", "finish", "--repair", "none", "--intent", "add delete_blob", "--json"
+    ]
     assert kwargs["cwd"] == tmp_path
     assert kwargs["timeout"] == 600
     assert kwargs["capture_output"] is True and kwargs["text"] is True
@@ -62,6 +64,26 @@ def test_cloud_engine_never_used(enabled, monkeypatch, tmp_path):
 def test_missing_binary(enabled, monkeypatch, tmp_path):
     monkeypatch.setattr(review.shutil, "which", lambda name: None)
     with pytest.raises(RuntimeError, match="critique CLI not installed"):
+        review_diff(tmp_path, "x")
+
+
+def test_never_repairs(enabled, monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(review.subprocess, "run", fake_run(calls, SAMPLE, 4))
+    review_diff(tmp_path, "x")
+    argv = calls[0][0]
+    assert argv[argv.index("--repair") + 1] == "none"
+    assert "apply" not in argv and "pack" not in argv
+
+
+def test_bad_bin_oserror_is_not_installed(enabled, monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCATOR_CRITIQUE_BIN", "/nope/critique")
+
+    def run(argv, **kwargs):
+        raise FileNotFoundError(argv[0])
+
+    monkeypatch.setattr(review.subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="^critique CLI not installed$"):
         review_diff(tmp_path, "x")
 
 

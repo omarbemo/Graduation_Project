@@ -1,3 +1,4 @@
+import logging
 import os
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from ai_service.locator.graph import NullGraph, RepowiseGraph
 from ai_service.locator.models import LocatorResult, ResourceContext
 from ai_service.locator.review import CritiqueDisabledError, review_diff
 
+log = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -31,6 +33,12 @@ class ReviewResponse(BaseModel):
 
 
 def get_llm(request: Request) -> BaseChatModel:
+    """The chat model the host service injected.
+
+    The locator never builds an LLM from environment variables: the host passes
+    it to ``create_app(llm=...)`` (or sets ``app.state.llm``). Without it,
+    /locate answers 503 "LLM not configured".
+    """
     llm = getattr(request.app.state, "llm", None)
     if llm is None:
         raise HTTPException(status_code=503, detail="LLM not configured")
@@ -65,8 +73,11 @@ def locate_endpoint(body: LocateRequest, llm: BaseChatModel = Depends(get_llm)) 
         graph = NullGraph()
     try:
         return locate(resource, repo, graph, llm, body.change_intent)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from None
+    except RuntimeError:
+        log.exception("locate failed for resource %s", resource.id)
+        raise HTTPException(
+            status_code=503, detail="locator failed: ripgrep unavailable or search error"
+        ) from None
 
 
 @router.post("/review", response_model=ReviewResponse)
@@ -76,6 +87,7 @@ def review_endpoint(body: ReviewRequest) -> ReviewResponse:
         result = review_diff(repo, body.intent)
     except CritiqueDisabledError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
-    except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+    except RuntimeError:
+        log.exception("review failed")
+        raise HTTPException(status_code=502, detail="review failed") from None
     return ReviewResponse(passed=result.passed, findings=result.findings, raw=result.raw)

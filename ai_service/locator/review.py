@@ -1,4 +1,4 @@
-"""Wrapper around the Critique CLI (`critique finish --json`, local engine).
+"""Wrapper around the Critique CLI (`critique finish --repair none --json`, local engine).
 
 Critique's "local" engine still sends the diff and repo file contents to
 critique.sh for inference, so it is off by default (on-prem constraint).
@@ -35,14 +35,18 @@ def review_diff(repo: Path, intent: str, timeout_s: int = 600) -> ReviewResult:
     if not binary:
         raise RuntimeError("critique CLI not installed")
 
-    # Never pass --engine and never use the `cloud` subcommand.
-    argv = [binary, "finish", "--intent", intent, "--json"]
+    # Never pass --engine and never use the `cloud` subcommand. `--repair none`
+    # keeps the repo untouched before human approval (= `critique review`).
+    # Critique 0.3.0 rejects `--intent=<text>`; the value must be its own token.
+    argv = [binary, "finish", "--repair", "none", "--intent", intent, "--json"]
     try:
         proc = subprocess.run(
             argv, cwd=repo, timeout=timeout_s, capture_output=True, text=True
         )
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"critique timed out after {timeout_s}s") from None
+    except OSError:
+        raise RuntimeError("critique CLI not installed") from None
 
     try:
         raw = json.loads(proc.stdout)

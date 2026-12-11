@@ -1,3 +1,9 @@
+"""ai_service FastAPI app.
+
+The host service owns the chat model: pass it to ``create_app(llm=...)`` or set
+``app.state.llm`` before serving. No LLM is built from environment variables;
+without one, POST /locate returns 503 "LLM not configured".
+"""
 from fastapi import FastAPI
 from langchain_core.language_models import BaseChatModel
 

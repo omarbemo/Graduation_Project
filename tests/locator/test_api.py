@@ -131,15 +131,17 @@ def test_llm_not_configured_503(monkeypatch):
     assert resp.json()["detail"] == "LLM not configured"
 
 
-def test_locate_runtime_error_503(monkeypatch):
+def test_locate_runtime_error_503(monkeypatch, caplog):
     def boom(*a, **k):
-        raise RuntimeError("ripgrep not found")
+        raise RuntimeError("ripgrep failed: rg: /srv/private/repo/x.py: Permission denied")
 
     monkeypatch.setattr(api, "locate", boom)
-    resp = _client(monkeypatch).post("/locate", json=_locate_body())
+    with caplog.at_level("ERROR", logger="ai_service.locator.api"):
+        resp = _client(monkeypatch).post("/locate", json=_locate_body())
 
     assert resp.status_code == 503
-    assert "ripgrep" in resp.json()["detail"]
+    assert resp.json()["detail"] == "locator failed: ripgrep unavailable or search error"
+    assert "/srv/private" in caplog.text
 
 
 def test_review_disabled_by_default_503(monkeypatch):
@@ -165,15 +167,17 @@ def test_review_ok(monkeypatch):
     assert resp.json() == {"passed": True, "findings": [], "raw": {"outcome": "verified"}}
 
 
-def test_review_failure_502(monkeypatch):
+def test_review_failure_502(monkeypatch, caplog):
     def fail(repo, intent):
-        raise RuntimeError("critique CLI not installed")
+        raise RuntimeError("critique failed: unexpected exit code 9 at /srv/private")
 
     monkeypatch.setattr(api, "review_diff", fail)
-    resp = _client(monkeypatch).post("/review", json={"repo_path": str(REPO), "intent": "x"})
+    with caplog.at_level("ERROR", logger="ai_service.locator.api"):
+        resp = _client(monkeypatch).post("/review", json={"repo_path": str(REPO), "intent": "x"})
 
     assert resp.status_code == 502
-    assert "not installed" in resp.json()["detail"]
+    assert resp.json()["detail"] == "review failed"
+    assert "exit code 9" in caplog.text
 
 
 def test_review_path_outside_root_rejected(monkeypatch):

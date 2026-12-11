@@ -428,3 +428,47 @@ def test_sensitive_config_never_reaches_llm(tmp_path: Path):
     assert llm.received[1][-1].lower().startswith("error")
     assert llm.received[2][-1] == "no matches"
     assert "local.settings.json:" not in llm.received[3][-1]
+
+
+def test_model_reason_capped_at_200_chars():
+    llm = _llm({"final": [{"path": "host.json", "reason": "x" * 5000}]})
+
+    result = locate(_func_resource(), REPO, NullGraph(), llm, INTENT)
+
+    agent_ev = [e for e in result.files[0].evidence if e.kind == "agent_read"]
+    assert len(agent_ev[0].detail) == 200
+
+
+def _many_files_repo(tmp_path: Path, count: int = 60) -> list[str]:
+    paths = []
+    for i in range(count):
+        (tmp_path / f"m{i:02d}.py").write_text("NAME = 'orders-func'\n")
+        paths.append(f"m{i:02d}.py")
+    return paths
+
+
+def test_results_capped_at_50_on_finalize(tmp_path: Path):
+    _many_files_repo(tmp_path)
+
+    result = locate(_func_resource(), tmp_path, NullGraph(), _llm({"final": []}), INTENT)
+
+    assert result.reason == "ok"
+    assert len(result.files) == 50
+
+
+def test_results_capped_at_50_when_agent_keeps_all(tmp_path: Path):
+    paths = _many_files_repo(tmp_path)
+
+    result = locate(_func_resource(), tmp_path, NullGraph(), _llm(_final(*paths)), INTENT)
+
+    assert len(result.files) == 50
+
+
+def test_results_capped_at_50_on_step_cap(tmp_path: Path):
+    _many_files_repo(tmp_path)
+    llm = _llm({"tool": "list_dir", "args": {"path": "."}})
+
+    result = locate(_func_resource(), tmp_path, NullGraph(), llm, INTENT, max_steps=1)
+
+    assert result.reason == "step_cap"
+    assert len(result.files) == 50
