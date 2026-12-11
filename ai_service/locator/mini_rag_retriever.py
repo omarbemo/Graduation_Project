@@ -1,13 +1,15 @@
 """Adapter from the locator's Retriever protocol to Mini-RAG's RepoIndex (duck-typed)."""
 from __future__ import annotations
 
+import fcntl
 import logging
+import os
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from ai_service.locator.retriever import Hit
 from ai_service.locator.safety import is_readable
@@ -86,6 +88,7 @@ class MiniRagRetriever:
         self._clock = clock
         self._states_lock = threading.Lock()
         self._states: dict[Path, _RepoState] = {}
+        self._lock_handle: IO | None = None
 
     def _run_sync(self, repo: Path, st: _RepoState) -> None:
         # The caller acquired st.lock for us; always release it and record the time.
@@ -142,3 +145,58 @@ class MiniRagRetriever:
             return []
         finally:
             st.lock.release()
+
+
+DEFAULT_INDEX_DIR = "~/.cache/ai_service_locator/rag"
+
+
+def acquire_index_lock(index_dir: Path) -> IO | None:
+    """Take the exclusive index lock; the caller keeps the handle open. None if held."""
+    index_dir.mkdir(parents=True, exist_ok=True)
+    handle = open(index_dir / "locator.lock", "a+")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def _load_repo_index_cls() -> Any:
+    from mini_rag.repo_index import RepoIndex  # optional dependency, imported lazily
+
+    return RepoIndex
+
+
+def build_retriever_from_env() -> MiniRagRetriever | None:
+    """Build the Mini-RAG retriever when LOCATOR_RAG=1; any failure logs and returns None."""
+    if os.environ.get("LOCATOR_RAG") != "1":
+        return None
+    index_dir = Path(os.environ.get("LOCATOR_RAG_INDEX_DIR") or DEFAULT_INDEX_DIR).expanduser()
+    embedder = os.environ.get("LOCATOR_RAG_EMBEDDER", "onnx")
+    rerank = os.environ.get("LOCATOR_RAG_RERANK", "1") != "0"
+    try:
+        wait = float(os.environ.get("LOCATOR_RAG_WAIT_SECONDS", DEFAULT_WAIT_SECONDS))
+    except ValueError:
+        wait = DEFAULT_WAIT_SECONDS
+    try:
+        repo_index_cls = _load_repo_index_cls()
+    except ImportError as exc:
+        log.warning("mini-rag unavailable: %s", type(exc).__name__)
+        return None
+    handle = None
+    try:
+        handle = acquire_index_lock(index_dir)
+        if handle is None:
+            log.warning("mini-rag index lock is held by another process; retriever disabled")
+            return None
+        retriever = MiniRagRetriever(
+            repo_index_cls.default(index_dir, embedder=embedder, rerank=rerank), wait_seconds=wait
+        )
+    except Exception as exc:  # noqa: BLE001 - e.g. offline model download
+        log.warning("mini-rag setup failed: %s", type(exc).__name__)
+        if handle is not None:
+            handle.close()
+        return None
+    retriever._lock_handle = handle  # keep the lock for the life of the retriever
+    return retriever

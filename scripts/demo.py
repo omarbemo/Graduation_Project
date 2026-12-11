@@ -11,11 +11,13 @@ import argparse
 import json
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
 from ai_service.locator.agent import locate
 from ai_service.locator.graph import NullGraph, RepowiseGraph
+from ai_service.locator.mini_rag_retriever import build_retriever_from_env
 from ai_service.locator.models import ResourceContext
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -96,6 +98,7 @@ def main() -> None:
     ap.add_argument("--intent", default="convert VM to Azure Functions")
     ap.add_argument("--no-inferred", action="store_true",
                     help="turn off the inferred search (name templates + LLM search) when the name is not found")
+    ap.add_argument("--rag", action="store_true", help="use the Mini-RAG semantic retriever")
     a = ap.parse_args()
 
     if a.list_models:
@@ -127,8 +130,16 @@ def main() -> None:
         print("(no Repowise index -> anchor-only mode, graph_used=false)\n")
         graph = NullGraph()
 
+    retriever = None
+    if a.rag:
+        os.environ["LOCATOR_RAG"] = "1"
+        retriever = build_retriever_from_env()
+        if retriever is None:
+            print("(--rag: Mini-RAG retriever unavailable, continuing without it)", file=sys.stderr)
+
     result = locate(
-        resource, repo, graph, make_llm(a.llm, a.model), a.intent, allow_inferred=not a.no_inferred
+        resource, repo, graph, make_llm(a.llm, a.model), a.intent,
+        allow_inferred=not a.no_inferred, retriever=retriever,
     )
     print(f"(reason: {result.reason})")
     print(result.model_dump_json(indent=2))

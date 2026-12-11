@@ -29,10 +29,10 @@ Check: `rg --version` must print a version. Without `rg`, every locate call fail
 git clone https://github.com/omarbemo/resource_locator.git
 cd resource_locator
 uv sync                 # creates .venv and installs app + dev dependencies
-uv run pytest -q        # expect: 158 passed, 1 deselected
+uv run pytest -q        # expect: 185 passed, 2 deselected
 ```
 
-The deselected test is the integration test, which needs a real Repowise index (see section 6).
+The deselected tests are the integration tests: one needs a real Repowise index (see section 6), the other real Mini-RAG models (see section 6b).
 
 ### Run the demo
 
@@ -168,7 +168,7 @@ The locator can only find files that mention the resource. Its one hard requirem
 - **Real LLM vs fake.** The fake LLM returns every ranked candidate, and the LLM search finds nothing, so inferred results need a real model (except template matches, which are deterministic). A real model trims that list to the files it can justify, so compare both on the same resource.
 - **Score is a ranking, not a probability.** Name matches in IaC files and files near them rank highest.
 
-Please keep a note of every resource you try: the files that should have been found, and what the locator returned. Those notes are what we need to build the evaluation set (section 9, item 2).
+Please keep a note of every resource you try: the files that should have been found, and what the locator returned. Those notes are what we need to build the evaluation set (section 9, item 1).
 
 ---
 
@@ -292,6 +292,11 @@ The `resource` shape is our backend's resource JSON (see `tests/locator/fixtures
 | `LOCATOR_CRITIQUE_ENABLED` | `/review` | must be `1` to enable Critique (off by default, see section 7) |
 | `LOCATOR_CRITIQUE_BIN` | `/review` | optional path to the `critique` binary |
 | `GROQ_API_KEY` | `scripts/demo.py` and `scripts/ask.py` only | read from `.env` |
+| `LOCATOR_RAG` | API, `scripts/*` | `1` turns on the Mini-RAG semantic retriever (off by default, see section 6b) |
+| `LOCATOR_RAG_INDEX_DIR` | Mini-RAG | index folder, default `~/.cache/ai_service_locator/rag` |
+| `LOCATOR_RAG_EMBEDDER` | Mini-RAG | `onnx` (default, local) or `cohere` |
+| `LOCATOR_RAG_RERANK` | Mini-RAG | `1` (default) or `0` to skip the reranker |
+| `LOCATOR_RAG_WAIT_SECONDS` | Mini-RAG | how long a request waits for the index, default `20` |
 
 ### Asking questions about a repo (`/ask`)
 
@@ -333,7 +338,7 @@ class Retriever(Protocol):
     def search(self, repo: Path, query: str, k: int = 10) -> list[Hit]: ...
 ```
 
-Pass it in with `create_app(llm=..., retriever=...)` or `locate(..., retriever=...)`. Retriever hits only seed the prompt of the inferred LLM search and the `search` tool of `/ask`. They never become results on their own: a file is returned only if the model reads it and keeps it with a reason. Hits are filtered first (they must resolve inside the repo, pass `is_readable`, and are deduplicated). If the retriever raises, the exception type is logged and the hits are skipped. No retriever implementation ships in this repo yet.
+Pass it in with `create_app(llm=..., retriever=...)` or `locate(..., retriever=...)`. Retriever hits only seed the prompt of the inferred LLM search and the `search` tool of `/ask`. They never become results on their own: a file is returned only if the model reads it and keeps it with a reason. Hits are filtered first (they must resolve inside the repo, pass `is_readable`, and are deduplicated). If the retriever raises, the exception type is logged and the hits are skipped. The Mini-RAG implementation of this hook is described in section 6b.
 
 ---
 
@@ -355,6 +360,62 @@ uv run pytest -m integration
 ```
 
 See `spikes/repowise_spike.md` for the details we found while evaluating it.
+
+---
+
+## 6b. Optional: semantic search with Mini-RAG
+
+When a resource name is not found literally, the inferred search can be seeded with files found by meaning instead of by text. This uses the owner's Mini-RAG module (a sibling folder, `../Mini-RAG`, branch `feature/repo-index`) as a `Retriever`. It only suggests files to the LLM. It never adds results on its own (see section 5).
+
+### Install
+
+Mini-RAG is not published and is not declared in `pyproject.toml` (a path dependency would break `uv sync` for anyone without the sibling folder). Install it into this project's venv by hand:
+
+```bash
+uv pip install -e ../Mini-RAG
+```
+
+A plain `uv sync` removes it again. Use `uv sync --inexact` to keep it. `uv run --no-sync ...` also leaves it alone.
+
+### Turn it on
+
+```bash
+export LOCATOR_RAG=1
+```
+
+The other variables are in the table in section 5. In code, `build_retriever_from_env()` (in `ai_service/locator/mini_rag_retriever.py`) reads them, and `ai_service/main.py` passes the result to `create_app`. For the scripts, add `--rag` to `scripts/ask.py` or `scripts/demo.py`. If Mini-RAG is not installed, the models cannot load, or the index lock is taken, a warning with the exception type is logged and the app runs without a retriever. `/locate` and `/ask` keep working.
+
+### First run downloads
+
+The default local embedder (ONNX, bge-small) downloads about 130 MB the first time, and the reranker about 570 MB. If you do not want the reranker, set `LOCATOR_RAG_RERANK=0`. Search is then a bit less precise but much lighter. Cohere is used only when you set `LOCATOR_RAG_EMBEDDER=cohere`, and there is no fallback between embedders.
+
+### The index
+
+- It lives in `LOCATOR_RAG_INDEX_DIR` (default `~/.cache/ai_service_locator/rag`), never inside the indexed repo.
+- Only text is embedded. Files that fail the safety rules (section 4) are never indexed. The index stores only `path`, line range and a content hash per chunk, so no repo text is stored there. Text for reranking is read back from the repo at search time.
+- Caps per repo: 5,000 files and 50 MB of text, in sorted path order. The rest is skipped with a warning.
+- **First request on a repo:** the service indexes it in the background and the request waits up to 20 s (`LOCATOR_RAG_WAIT_SECONDS`). If indexing is not done by then, that request runs without semantic hints and later requests use the index once it is ready. After that, a re-sync runs at most once per 60 s per repo, and only changed files are re-embedded.
+- **Pre-build it** so the first request is fast:
+
+  ```bash
+  uv run --no-sync python scripts/index_repo.py --repo ~/checkouts/my-repo --no-rerank
+  # prints: files indexed / removed / unchanged / chunks / seconds
+  uv run --no-sync python scripts/index_repo.py --repo ~/checkouts/my-repo --delete   # drop a repo from the index
+  ```
+
+  Flags: `--embedder onnx|cohere`, `--no-rerank`, `--delete`. The script needs the index lock, so if a server is running it prints `index is in use by a running server; it will index automatically` and exits with code 2.
+
+### Run one worker
+
+The index folder is protected by a lock file (`locator.lock`) held by the process that serves requests. Run the service as a **single worker** (for example `uvicorn server:app` without `--workers`) when Mini-RAG is on. A second process cannot take the lock, so it runs without a retriever.
+
+### Real-model test
+
+```bash
+uv run --no-sync pytest -q -m integration tests/locator/test_mini_rag_integration.py
+```
+
+It indexes `tests/locator/fixtures/semantic_app` and checks that a query for an unknown resource name (`ord-proc-fn-prod`) still returns `orders_processor.py` among the top 5. It needs the network for the first model download.
 
 ---
 
@@ -387,13 +448,15 @@ ai_service/
     agent.py            locate(): LangGraph pipeline, agent tools, ranking, inferred search
     templates.py        find_name_templates(): IaC name templates (Terraform, Bicep, ARM, Actions)
     retriever.py        Hit, Retriever protocol, filter_hits()
+    mini_rag_retriever.py  Mini-RAG adapter, index lock, build_retriever_from_env()
     ask.py              ask(): read-only Q&A over a repo
     review.py           Critique wrapper
     api.py              /locate, /ask and /review routes
 scripts/demo.py         try the locator locally with fake / Groq / Ollama models
 scripts/ask.py          ask a question about a repo from the command line
+scripts/index_repo.py   build or delete the Mini-RAG index for a repo
 spikes/repowise_spike.md  research notes: Repowise + Critique
-tests/locator/          tests + fixture repos (functions_app, monorepo, nested_app)
+tests/locator/          tests + fixture repos (functions_app, monorepo, nested_app, semantic_app)
 ```
 
 Notes for working on the code:
@@ -407,12 +470,11 @@ Notes for working on the code:
 
 In priority order:
 
-1. **Write the mini-rag `Retriever` adapter.** The hook exists (section 5) but nothing implements it yet. The owner's mini-rag module should wrap its search in `search(repo, query, k) -> list[Hit]`.
-2. **Evaluate on real repos.** All tests use tiny fixtures, so we don't know real precision and recall yet. Build a labeled set (3–5 real IaC + app repos, about 20 resources with hand-picked correct files) and a `scripts/eval.py` that reports precision, recall and the `no_anchor` rate. Tune scoring from that.
-3. **Support native tool-calling.** Use `llm.bind_tools(...)` when the model supports it, and keep the plain-JSON protocol as a fallback for on-prem models.
-4. **Host integration.**
+1. **Evaluate on real repos.** All tests use tiny fixtures, so we don't know real precision and recall yet. Build a labeled set (3–5 real IaC + app repos, about 20 resources with hand-picked correct files) and a `scripts/eval.py` that reports precision, recall and the `no_anchor` rate. Tune scoring from that.
+2. **Support native tool-calling.** Use `llm.bind_tools(...)` when the model supports it, and keep the plain-JSON protocol as a fallback for on-prem models.
+3. **Host integration.**
    - Build the LLM from config (provider, model, key).
    - Clone or update the customer repo under `LOCATOR_REPO_ROOT` (shallow vs full clone is still undecided).
    - Repowise index lifecycle: index on clone, re-index on a new commit SHA.
-5. **Critique decision.** Either accept the egress and verify against real output, or replace it with an on-prem LLM review.
-6. **Production basics:** auth on the endpoints, structured logging and tracing of agent steps, tokens and latency, a Dockerfile (it must include `rg`), CI, and timing tests on large monorepos.
+4. **Critique decision.** Either accept the egress and verify against real output, or replace it with an on-prem LLM review.
+5. **Production basics:** auth on the endpoints, structured logging and tracing of agent steps, tokens and latency, a Dockerfile (it must include `rg`), CI, and timing tests on large monorepos.

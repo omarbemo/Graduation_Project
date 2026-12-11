@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from langchain_core.language_models import BaseChatModel
 
 from ai_service.locator.api import router as locator_router
+from ai_service.locator.mini_rag_retriever import build_retriever_from_env
 from ai_service.locator.retriever import Retriever
 
 
@@ -21,4 +22,4 @@ def create_app(
     return app
 
 
-app = create_app()
+app = create_app(retriever=build_retriever_from_env())

@@ -189,3 +189,105 @@ def test_results_converted_to_hits(tmp_path):
     _, query, k, read_lines = idx.search_calls[0]
     assert (query, k) == ("find it", 7)
     assert callable(read_lines)
+
+
+# ---- wiring: env factory + index lock ----------------------------------------
+
+
+def _fake_repo_index_cls(raises: Exception | None = None):
+    class FakeRepoIndex:
+        calls: list[tuple] = []
+
+        @classmethod
+        def default(cls, index_dir, embedder="onnx", rerank=True):
+            cls.calls.append((index_dir, embedder, rerank))
+            if raises is not None:
+                raise raises
+            return FakeIndex()
+
+    return FakeRepoIndex
+
+
+def test_build_retriever_disabled_by_default(monkeypatch):
+    monkeypatch.delenv("LOCATOR_RAG", raising=False)
+    assert mrr.build_retriever_from_env() is None
+
+
+def test_build_retriever_import_error_returns_none(monkeypatch, caplog):
+    monkeypatch.setenv("LOCATOR_RAG", "1")
+
+    def boom():
+        raise ImportError("no mini_rag")
+
+    monkeypatch.setattr(mrr, "_load_repo_index_cls", boom)
+    with caplog.at_level(logging.WARNING):
+        assert mrr.build_retriever_from_env() is None
+    assert "ImportError" in caplog.text
+
+
+def test_build_retriever_model_load_failure_returns_none(monkeypatch, tmp_path, caplog):
+    monkeypatch.setenv("LOCATOR_RAG", "1")
+    monkeypatch.setenv("LOCATOR_RAG_INDEX_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        mrr, "_load_repo_index_cls", lambda: _fake_repo_index_cls(OSError("secret-detail"))
+    )
+    with caplog.at_level(logging.WARNING):
+        assert mrr.build_retriever_from_env() is None
+    assert "OSError" in caplog.text
+    assert "secret-detail" not in caplog.text
+    # the lock must be released so a later attempt can take it
+    handle = mrr.acquire_index_lock(tmp_path)
+    assert handle is not None
+    handle.close()
+
+
+def test_build_retriever_success_reads_env_and_keeps_lock(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCATOR_RAG", "1")
+    monkeypatch.setenv("LOCATOR_RAG_INDEX_DIR", str(tmp_path))
+    monkeypatch.setenv("LOCATOR_RAG_EMBEDDER", "cohere")
+    monkeypatch.setenv("LOCATOR_RAG_RERANK", "0")
+    monkeypatch.setenv("LOCATOR_RAG_WAIT_SECONDS", "7")
+    cls = _fake_repo_index_cls()
+    monkeypatch.setattr(mrr, "_load_repo_index_cls", lambda: cls)
+    r = mrr.build_retriever_from_env()
+    assert isinstance(r, MiniRagRetriever)
+    assert cls.calls == [(tmp_path, "cohere", False)]
+    assert r._wait == 7.0
+    assert r._lock_handle is not None and not r._lock_handle.closed
+    r._lock_handle.close()
+
+
+def test_build_retriever_lock_held_returns_none(monkeypatch, tmp_path, caplog):
+    monkeypatch.setenv("LOCATOR_RAG", "1")
+    monkeypatch.setenv("LOCATOR_RAG_INDEX_DIR", str(tmp_path))
+    monkeypatch.setattr(mrr, "_load_repo_index_cls", lambda: _fake_repo_index_cls())
+    held = mrr.acquire_index_lock(tmp_path)
+    assert held is not None
+    try:
+        with caplog.at_level(logging.WARNING):
+            assert mrr.build_retriever_from_env() is None
+        assert "lock" in caplog.text
+    finally:
+        held.close()
+
+
+def test_index_lock_exclusive(tmp_path):
+    import subprocess
+    import sys
+
+    handle = mrr.acquire_index_lock(tmp_path / "idx")
+    assert handle is not None
+    code = (
+        "import sys; from pathlib import Path; "
+        "from ai_service.locator.mini_rag_retriever import acquire_index_lock; "
+        "sys.exit(0 if acquire_index_lock(Path(sys.argv[1])) is None else 1)"
+    )
+    proc = subprocess.run([sys.executable, "-c", code, str(tmp_path / "idx")])
+    assert proc.returncode == 0
+    handle.close()
+
+
+def test_create_app_without_rag_has_no_retriever():
+    from ai_service.main import create_app
+
+    assert create_app().state.retriever is None

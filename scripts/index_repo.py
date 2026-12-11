@@ -1,0 +1,62 @@
+"""Build or remove the Mini-RAG index for one repo (needs `uv pip install -e ../Mini-RAG`).
+
+  uv run --no-sync python scripts/index_repo.py --repo <path> [--embedder onnx|cohere] [--no-rerank]
+  uv run --no-sync python scripts/index_repo.py --repo <path> --delete
+
+Exits 2 if a running server holds the index lock.
+"""
+import argparse
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # scripts/ is not a package
+
+from demo import ROOT, load_dotenv  # noqa: E402
+
+from ai_service.locator.mini_rag_retriever import (  # noqa: E402
+    DEFAULT_INDEX_DIR,
+    _load_repo_index_cls,
+    acquire_index_lock,
+    list_index_files,
+)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--repo", required=True)
+    ap.add_argument("--delete", action="store_true", help="remove this repo from the index")
+    ap.add_argument("--embedder", choices=["onnx", "cohere"], default=None)
+    ap.add_argument("--no-rerank", action="store_true")
+    a = ap.parse_args()
+    load_dotenv(ROOT / ".env")
+
+    index_dir = Path(os.environ.get("LOCATOR_RAG_INDEX_DIR") or DEFAULT_INDEX_DIR).expanduser()
+    embedder = a.embedder or os.environ.get("LOCATOR_RAG_EMBEDDER", "onnx")
+    repo = Path(a.repo).resolve()
+
+    lock = acquire_index_lock(index_dir)
+    if lock is None:
+        print("index is in use by a running server; it will index automatically")
+        return 2
+    try:
+        index = _load_repo_index_cls().default(index_dir, embedder=embedder, rerank=not a.no_rerank)
+        if a.delete:
+            index.delete(repo)
+            print(f"deleted {repo} from the index")
+            return 0
+        stats = index.sync(repo, list_index_files(repo))
+        print(
+            f"files indexed: {stats.indexed_files}\n"
+            f"files removed: {stats.removed_files}\n"
+            f"files unchanged: {stats.unchanged_files}\n"
+            f"chunks: {stats.chunks}\n"
+            f"seconds: {stats.seconds:.1f}"
+        )
+        return 0
+    finally:
+        lock.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
