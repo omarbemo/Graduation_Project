@@ -1,0 +1,234 @@
+import json
+from pathlib import Path
+
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+from ai_service.locator.agent import locate
+from ai_service.locator.graph import NullGraph
+from ai_service.locator.models import ResourceContext
+
+FIXTURES = Path(__file__).parent / "fixtures"
+REPO = FIXTURES / "functions_app"
+MONOREPO = FIXTURES / "monorepo"
+INTENT = "convert VM to Azure Functions"
+
+
+class RecordingLLM(FakeListChatModel):
+    """FakeListChatModel that records every message list it is sent."""
+
+    received: list[list[str]] = []
+
+    def _call(self, messages, *args, **kwargs):
+        self.received.append([str(m.content) for m in messages])
+        return super()._call(messages, *args, **kwargs)
+
+
+class ExplodingLLM(FakeListChatModel):
+    def _call(self, *args, **kwargs):
+        raise AssertionError("LLM must not be called")
+
+
+class StubGraph:
+    def __init__(self, edges: dict[str, list[tuple[str, str]]]):
+        self.edges = edges
+
+    def available(self) -> bool:
+        return True
+
+    def neighbors(self, path: str, depth: int = 1) -> list[tuple[str, str]]:
+        return self.edges.get(path, [])
+
+
+def _func_resource(name: str = "orders-func") -> ResourceContext:
+    raw = json.loads((FIXTURES / "resource_func.json").read_text())
+    raw.update(category="function_app", name=name)
+    return ResourceContext.from_backend(raw)
+
+
+def _llm(*replies: object) -> RecordingLLM:
+    return RecordingLLM(
+        responses=[r if isinstance(r, str) else json.dumps(r) for r in replies],
+        received=[],
+    )
+
+
+def _final(*paths: str) -> dict:
+    return {"final": [{"path": p, "reason": f"keep {p}"} for p in paths]}
+
+
+def _all_text(llm: RecordingLLM) -> str:
+    return "\n".join(m for call in llm.received for m in call)
+
+
+def test_no_anchor_short_circuits(tmp_path: Path):
+    (tmp_path / "README.md").write_text("nothing relevant\n")
+    llm = ExplodingLLM(responses=["unused"])
+
+    result = locate(_func_resource("zz-nonexistent"), tmp_path, NullGraph(), llm, INTENT)
+
+    assert result.reason == "no_anchor"
+    assert result.files == []
+    assert result.graph_used is False
+
+
+def test_hallucinated_path_dropped():
+    llm = _llm(_final("src/ghost.py", "host.json"))
+
+    result = locate(_func_resource(), REPO, NullGraph(), llm, INTENT)
+
+    paths = [f.path for f in result.files]
+    assert "src/ghost.py" not in paths
+    assert paths == ["host.json"]
+    host = result.files[0]
+    assert any(e.kind == "agent_read" and e.detail == "keep host.json" for e in host.evidence)
+
+
+def test_kept_path_read_by_agent_is_allowed():
+    llm = _llm(
+        {"tool": "read_file", "args": {"path": "helpers/storage.py"}},
+        _final("helpers/storage.py"),
+    )
+
+    result = locate(_func_resource(), REPO, NullGraph(), llm, INTENT)
+
+    assert [f.path for f in result.files] == ["helpers/storage.py"]
+    assert "def save_blob" in _all_text(llm)
+
+
+def test_step_cap():
+    llm = _llm({"tool": "grep", "args": {"term": "func"}})
+
+    result = locate(_func_resource(), REPO, NullGraph(), llm, INTENT, max_steps=3)
+
+    assert result.reason == "step_cap"
+    assert len(llm.received) == 3
+    assert result.files
+    assert all(f.evidence for f in result.files)
+
+
+def test_unparseable_reply_counts_and_is_corrected():
+    llm = _llm("I think host.json is relevant", "```json\n" + json.dumps(_final("host.json")) + "\n```")
+
+    result = locate(_func_resource(), REPO, NullGraph(), llm, INTENT)
+
+    assert result.reason == "ok"
+    assert [f.path for f in result.files] == ["host.json"]
+    assert "JSON" in llm.received[1][-1]
+
+
+def test_unparseable_loop_hits_step_cap():
+    llm = _llm("no json here")
+
+    result = locate(_func_resource(), REPO, NullGraph(), llm, INTENT, max_steps=2)
+
+    assert result.reason == "step_cap"
+    assert len(llm.received) == 2
+
+
+def test_graph_unavailable_still_returns():
+    llm = _llm({"final": []})
+
+    result = locate(_func_resource(), REPO, NullGraph(), llm, INTENT)
+
+    assert result.graph_used is False
+    assert result.reason == "ok"
+    paths = [f.path for f in result.files]
+    assert paths[0] == ".github/workflows/deploy.yml"
+    assert {"host.json", "function_app.py"} <= set(paths)
+
+
+def test_graph_expansion_adds_edges():
+    graph = StubGraph({"function_app.py": [("helpers/storage.py", "imports"), (".env", "imports")]})
+    llm = _llm({"final": []})
+
+    result = locate(_func_resource(), REPO, graph, llm, INTENT)
+
+    assert result.graph_used is True
+    by_path = {f.path: f for f in result.files}
+    storage = by_path["helpers/storage.py"]
+    assert storage.score == 0.3
+    assert storage.evidence[0].kind == "graph_edge"
+    assert storage.evidence[0].detail == "imports function_app.py"
+    assert ".env" not in by_path
+
+
+def test_monorepo_ranks_specific_service_first():
+    llm = _llm({"final": []})
+
+    result = locate(_func_resource(), MONOREPO, NullGraph(), llm, INTENT)
+
+    paths = [f.path for f in result.files]
+    assert paths[0] == "services/orders-func/function_app.py"
+    assert "services/orders-func/host.json" in paths
+    assert not any(p.startswith("services/billing-func/") for p in paths)
+
+
+def test_path_escape_rejected():
+    llm = _llm(
+        {"tool": "read_file", "args": {"path": "../../etc/passwd"}},
+        {"tool": "read_file", "args": {"path": "/etc/passwd"}},
+        {"tool": "list_dir", "args": {"path": ".."}},
+        _final("../../etc/passwd", "/etc/passwd", "host.json"),
+    )
+
+    result = locate(_func_resource(), REPO, NullGraph(), llm, INTENT)
+
+    assert [f.path for f in result.files] == ["host.json"]
+    for call_index in (1, 2, 3):
+        assert llm.received[call_index][-1].lower().startswith("error")
+    assert "root:" not in _all_text(llm)
+
+
+def test_symlink_escape_rejected(tmp_path: Path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "notes.txt").write_text("outside-secret-text\n")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "host.json").write_text('{"name": "orders-func"}\n')
+    (repo / "link").symlink_to(outside)
+    llm = _llm(
+        {"tool": "read_file", "args": {"path": "link/notes.txt"}},
+        {"tool": "list_dir", "args": {"path": "link"}},
+        _final("link/notes.txt"),
+    )
+
+    result = locate(_func_resource(), repo, NullGraph(), llm, INTENT)
+
+    assert "link/notes.txt" not in [f.path for f in result.files]
+    assert "outside-secret-text" not in _all_text(llm)
+    assert "notes.txt" not in llm.received[2][-1]
+
+
+def test_secret_file_never_sent_to_llm():
+    secret_value = "fake-not-a-real-connection-string"
+    assert secret_value in (REPO / ".env").read_text()
+    llm = _llm(
+        {"tool": "read_file", "args": {"path": ".env"}},
+        {"tool": "grep", "args": {"term": "AzureWebJobsStorage"}},
+        {"tool": "list_dir", "args": {"path": "."}},
+        _final(".env", "host.json"),
+    )
+
+    result = locate(_func_resource(), REPO, NullGraph(), llm, INTENT)
+
+    assert ".env" not in [f.path for f in result.files]
+    text = _all_text(llm)
+    assert secret_value not in text
+    assert "FUNCTION_APP_NAME" not in text
+    assert llm.received[1][-1].lower().startswith("error")
+    listing = llm.received[3][-1].splitlines()
+    assert ".env" not in listing and "host.json" in listing
+
+
+def test_prompt_contains_intent_resource_and_candidates():
+    llm = _llm({"final": []})
+
+    locate(_func_resource(), REPO, NullGraph(), llm, INTENT)
+
+    text = _all_text(llm)
+    assert INTENT in text
+    assert "orders-func" in text and "Microsoft.Compute/virtualMachines" in text
+    assert "function_app" in text
+    assert ".github/workflows/deploy.yml" in text
+    assert '"tool"' in text and '"final"' in text
