@@ -4,3 +4,5 @@ __pycache__/
 .pytest_cache/
 .repowise/
 node_modules/
+*.egg-info/
+.DS_Store

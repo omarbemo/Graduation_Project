@@ -1,9 +1,0 @@
-Metadata-Version: 2.4
-Name: ai-service-locator
-Version: 0.1.0
-Requires-Python: >=3.11
-Requires-Dist: fastapi>=0.110
-Requires-Dist: pydantic>=2.6
-Requires-Dist: langgraph>=0.2
-Requires-Dist: langchain-core>=0.3
-Requires-Dist: mcp>=1.0
