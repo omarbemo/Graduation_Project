@@ -472,3 +472,14 @@ def test_results_capped_at_50_on_step_cap(tmp_path: Path):
 
     assert result.reason == "step_cap"
     assert len(result.files) == 50
+
+
+def test_templated_name_is_inferred():
+    templated = FIXTURES / "templated_iac"
+    llm = _llm(_final("infra/main.tf"))
+
+    result = locate(_func_resource("orders-func"), templated, NullGraph(), llm, INTENT)
+
+    assert result.reason == "inferred"
+    assert "infra/main.tf" in [f.path for f in result.files]
+    assert any(e.kind == "name_template" for f in result.files for e in f.evidence)

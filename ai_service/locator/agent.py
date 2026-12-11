@@ -15,6 +15,7 @@ from ai_service.locator.graph import RepoGraph
 from ai_service.locator.models import Evidence, FileCandidate, LocatorResult, ResourceContext
 from ai_service.locator.safety import is_readable
 from ai_service.locator.search import EXCLUDED_DIRS, _clean, _rg, _run, anchor_search
+from ai_service.locator.templates import find_name_templates
 
 MAX_READ_LINES = 200
 MAX_GREP_MATCHES = 50
@@ -188,8 +189,23 @@ def _valid_final(value: Any) -> list[dict]:
 def _is_name_hit(c: FileCandidate, name: str) -> bool:
     prefix = f"term '{name}':"
     return name in PurePosixPath(c.path).parts or any(
-        e.kind == "anchor_match" and e.detail.startswith(prefix) for e in c.evidence
+        e.kind == "name_template" or (e.kind == "anchor_match" and e.detail.startswith(prefix))
+        for e in c.evidence
     )
+
+
+def _merge(a: list[FileCandidate], b: list[FileCandidate]) -> list[FileCandidate]:
+    by_path = {c.path: c for c in a}
+    for c in b:
+        old = by_path.get(c.path)
+        by_path[c.path] = (
+            c
+            if old is None
+            else FileCandidate(
+                path=c.path, score=old.score + c.score, evidence=old.evidence + c.evidence
+            )
+        )
+    return _sorted(list(by_path.values()))
 
 
 def _glob_only(c: FileCandidate) -> bool:
@@ -284,11 +300,18 @@ def locate(
         # Review Focus 1: glob/RG/tag hits alone are guesses. Without at least one
         # resource-name hit (term or path segment) return no_anchor, no LLM calls.
         anchored = bool(name) and any(_is_name_hit(c, name) for c in candidates)
+        reason = "ok"
+        if not anchored:
+            # Names built at deploy time (e.g. "${var.prefix}-func"): deterministic templates.
+            templated = find_name_templates(repo, name)
+            if templated:
+                candidates = _merge(candidates, templated)
+                anchored, reason = True, "inferred"
         return {
             "anchors": anchors,
             "candidates": candidates if anchored else [],
             "graph_used": False,
-            "reason": "ok" if anchored else "no_anchor",
+            "reason": reason if anchored else "no_anchor",
         }
 
     def expand_node(state: State) -> State:

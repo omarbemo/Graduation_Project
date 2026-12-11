@@ -30,7 +30,7 @@ class ResourceContext(BaseModel):
 
 
 class Evidence(BaseModel):
-    kind: Literal["anchor_match", "graph_edge", "agent_read"]
+    kind: Literal["anchor_match", "graph_edge", "agent_read", "name_template"]
     detail: str
     line: int | None = None
 
@@ -52,4 +52,4 @@ class LocatorResult(BaseModel):
     resource_id: str
     files: list[FileCandidate]
     graph_used: bool
-    reason: Literal["ok", "no_anchor", "step_cap"]
+    reason: Literal["ok", "no_anchor", "step_cap", "inferred"]
