@@ -1,0 +1,26 @@
+# Python-generated files
+.env
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+.venv/
+
+# Secrets
+.env
+.env copy
+.env.*
+
+# Personal data and local services
+src/mini_rag/assets/database/
+src/mini_rag/assets/files/
+docker/mongodb/
+
+# Misc
+.DS_Store
+.pytest_cache/
