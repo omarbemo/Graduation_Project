@@ -10,7 +10,7 @@ import re
 import shutil
 import sys
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Iterable, Protocol
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -18,13 +18,19 @@ from mcp.client.stdio import stdio_client
 log = logging.getLogger(__name__)
 
 _ENV = {"REPOWISE_OFFLINE": "1", "REPOWISE_TELEMETRY_DISABLED": "1"}
+_ENV_ALLOW = ("PATH", "HOME", "LANG", "TMPDIR", "VIRTUAL_ENV")
 _INDEX_MARKER = Path(".repowise") / "wiki.db"
 _TOOLS = "core,+get_dependency_path"
 _BULLET = re.compile(r"^\s*[-*]\s+`([^`]+)`")
 
 
+Neighbors = list[tuple[str, str]]
+
+
 class RepoGraph(Protocol):
-    def neighbors(self, path: str, depth: int = 1) -> list[tuple[str, str]]: ...
+    def neighbors(self, path: str, depth: int = 1) -> Neighbors: ...
+
+    def neighbors_many(self, paths: Iterable[str], depth: int = 1) -> dict[str, Neighbors]: ...
 
     def available(self) -> bool: ...
 
@@ -32,8 +38,11 @@ class RepoGraph(Protocol):
 class NullGraph:
     """Anchor-only fallback: no graph expansion."""
 
-    def neighbors(self, path: str, depth: int = 1) -> list[tuple[str, str]]:
+    def neighbors(self, path: str, depth: int = 1) -> Neighbors:
         return []
+
+    def neighbors_many(self, paths: Iterable[str], depth: int = 1) -> dict[str, Neighbors]:
+        return {p: [] for p in paths}
 
     def available(self) -> bool:
         return False
@@ -45,6 +54,14 @@ def repowise_executable() -> str | None:
         return found
     candidate = Path(sys.executable).parent / "repowise"
     return str(candidate) if candidate.is_file() else None
+
+
+def _child_env() -> dict[str, str]:
+    """Allowlisted environment for the repowise child (no credentials leak in)."""
+    env = {
+        k: v for k, v in os.environ.items() if k in _ENV_ALLOW or k.startswith("LC_")
+    }
+    return {**env, **_ENV}
 
 
 def _norm(p: str) -> str:
@@ -135,6 +152,27 @@ class RepowiseGraph:
             log.warning("repowise neighbors(%s) failed: %r", path, exc)
             return []
 
+    def neighbors_many(self, paths: Iterable[str], depth: int = 1) -> dict[str, Neighbors]:
+        """Neighbors of several files over ONE MCP session with one overall timeout.
+
+        Paths answered before a failure or timeout keep their results; the rest
+        map to [].
+        """
+        paths = list(paths)
+        results: dict[str, Neighbors] = {p: [] for p in paths}
+        if not paths or not self.available():
+            return results
+
+        async def run(session: ClientSession) -> None:
+            for p in paths:
+                results[p] = await self._bfs(session, _norm(p), depth)
+
+        try:
+            self._run(self._with_session(run))
+        except Exception as exc:
+            log.warning("repowise neighbors_many(%d paths) failed: %r", len(paths), exc)
+        return results
+
     def _run(self, coro):
         return _run_sync(asyncio.wait_for(coro, self.timeout_s))
 
@@ -143,7 +181,7 @@ class RepowiseGraph:
         params = StdioServerParameters(
             command=exe,
             args=["mcp", str(self.repo), "--tools", _TOOLS],
-            env={**os.environ, **_ENV},
+            env=_child_env(),
         )
         with open(os.devnull, "w") as errlog:
             async with stdio_client(params, errlog=errlog) as (read, write):

@@ -286,9 +286,15 @@ def locate(
         by_path = {c.path: c for c in state["candidates"]}
         used = graph.available()
         if used:
-            for src in [c.path for c in state["candidates"][:EXPAND_TOP]]:
-                for neighbor, relation in graph.neighbors(src, depth=1):
-                    if not is_readable(repo / neighbor):
+            sources = [c.path for c in state["candidates"][:EXPAND_TOP]]
+            edges = graph.neighbors_many(sources, depth=1)
+            for src in sources:
+                for raw, relation in edges.get(src, []):
+                    try:  # graph output is untrusted: keep it inside the repo
+                        target, neighbor = _resolve(repo, raw)
+                    except ToolError:
+                        continue
+                    if not is_readable(target):
                         continue
                     edge = Evidence(kind="graph_edge", detail=f"{relation} {src}")
                     old = by_path.get(neighbor)

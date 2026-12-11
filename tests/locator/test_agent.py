@@ -34,12 +34,17 @@ class ExplodingLLM(FakeListChatModel):
 class StubGraph:
     def __init__(self, edges: dict[str, list[tuple[str, str]]]):
         self.edges = edges
+        self.batches: list[list[str]] = []
 
     def available(self) -> bool:
         return True
 
     def neighbors(self, path: str, depth: int = 1) -> list[tuple[str, str]]:
-        return self.edges.get(path, [])
+        raise AssertionError("expand must use neighbors_many (one session)")
+
+    def neighbors_many(self, paths, depth: int = 1) -> dict[str, list[tuple[str, str]]]:
+        self.batches.append(list(paths))
+        return {p: self.edges.get(p, []) for p in paths}
 
 
 def _func_resource(name: str = "orders-func") -> ResourceContext:
@@ -199,6 +204,30 @@ def test_graph_expansion_adds_edges():
     assert storage.evidence[0].kind == "graph_edge"
     assert storage.evidence[0].detail == "imports function_app.py"
     assert ".env" not in by_path
+    assert len(graph.batches) == 1 and "function_app.py" in graph.batches[0]
+
+
+def test_graph_neighbors_outside_repo_rejected(tmp_path: Path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x.py").write_text("print('outside')\n")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "host.json").write_text('{"app": "orders-func"}\n')
+    (repo / "link").symlink_to(outside)
+    graph = StubGraph(
+        {
+            "host.json": [
+                ("../outside/x.py", "imports"),
+                (str(outside / "x.py"), "imports"),
+                ("link/x.py", "imports"),
+            ]
+        }
+    )
+
+    result = locate(_func_resource(), repo, graph, _llm({"final": []}), INTENT)
+
+    assert [f.path for f in result.files] == ["host.json"]
 
 
 def test_monorepo_ranks_specific_service_first():

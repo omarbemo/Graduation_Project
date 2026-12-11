@@ -193,3 +193,81 @@ def test_available_inside_running_loop(tmp_path, monkeypatch):
         return g.available()
 
     assert asyncio.run(main()) is True
+
+
+def test_null_graph_neighbors_many():
+    assert NullGraph().neighbors_many(["a.py", "b.py"]) == {"a.py": [], "b.py": []}
+
+
+def test_neighbors_many_unavailable_spawns_nothing(tmp_path):
+    g = RepowiseGraph(tmp_path)  # no index
+    assert g.neighbors_many(["a.py"]) == {"a.py": []}
+
+
+def _batched(tmp_path, monkeypatch, session, timeout_s=30.0):
+    _indexed(tmp_path, monkeypatch)
+    g = RepowiseGraph(tmp_path, timeout_s=timeout_s)
+    g._available = True
+    sessions = []
+
+    async def with_session(fn):
+        sessions.append(1)
+        return await fn(session)
+
+    monkeypatch.setattr(g, "_with_session", with_session)
+    return g, sessions
+
+
+def test_neighbors_many_uses_one_session(tmp_path, monkeypatch):
+    g, sessions = _batched(tmp_path, monkeypatch, _FakeSession())
+
+    res = g.neighbors_many(["A", "./C"], depth=1)
+
+    assert len(sessions) == 1
+    assert sorted(res["A"]) == [("B", "imports"), ("D", "imported_by")]
+    assert sorted(res["./C"]) == [("B", "imported_by"), ("D", "imports")]
+
+
+class _HangOnC(_FakeSession):
+    async def call_tool(self, name, args):
+        if args["targets"][0] == "C":
+            await asyncio.sleep(5)
+        return await super().call_tool(name, args)
+
+
+def test_neighbors_many_overall_timeout_keeps_partial(tmp_path, monkeypatch):
+    g, sessions = _batched(tmp_path, monkeypatch, _HangOnC(), timeout_s=0.2)
+
+    res = g.neighbors_many(["A", "C", "B"], depth=1)
+
+    assert len(sessions) == 1
+    assert sorted(res["A"]) == [("B", "imports"), ("D", "imported_by")]
+    assert res["C"] == [] and res["B"] == []
+
+
+def test_child_env_is_allowlisted(tmp_path, monkeypatch):
+    from ai_service.locator import graph
+
+    _indexed(tmp_path, monkeypatch)
+    monkeypatch.setenv("AZURE_CLIENT_SECRET", "fake-not-real")
+    monkeypatch.setenv("LC_ALL", "C")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    captured = []
+
+    def fake_stdio_client(params, errlog=None):
+        captured.append(params)
+        raise OSError("stop")
+
+    monkeypatch.setattr(graph, "stdio_client", fake_stdio_client)
+    g = RepowiseGraph(tmp_path)
+    with pytest.raises(OSError):
+        g._run(g._with_session(g._ping))
+
+    env = captured[0].env
+    assert "AZURE_CLIENT_SECRET" not in env
+    assert env["PATH"] == "/usr/bin" and env["LC_ALL"] == "C"
+    assert env["REPOWISE_OFFLINE"] == "1" and env["REPOWISE_TELEMETRY_DISABLED"] == "1"
+    assert set(env) <= {"PATH", "HOME", "LANG", "TMPDIR", "VIRTUAL_ENV",
+                        "REPOWISE_OFFLINE", "REPOWISE_TELEMETRY_DISABLED"} | {
+        k for k in env if k.startswith("LC_")
+    }
