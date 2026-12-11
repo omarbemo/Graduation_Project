@@ -1,0 +1,5 @@
+log_level: info
+tax_rate: 0.2
+email:
+  host: smtp.example.com
+  port: 587

@@ -21,4 +21,5 @@ def test_semantic_app_retrieves_orders_processor(tmp_path):
     retriever = MiniRagRetriever(index, wait_seconds=600)
     hits = retriever.search(repo, "ord-proc-fn-prod Microsoft.Web/sites function_app", k=5)
     paths = [h.path for h in hits[:5]]
+    print("\nranked:", [(h.path, h.start, h.end, round(h.score, 4)) for h in hits])
     assert "orders_processor.py" in paths, f"top-5: {paths}"
