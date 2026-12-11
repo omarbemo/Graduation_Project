@@ -236,7 +236,7 @@ Customer code is sensitive, so these rules exist on purpose. Don't loosen them w
 
 ## 5. Running the HTTP service
 
-The FastAPI app lives in `ai_service/main.py` (`create_app(llm=..., retriever=None)`). **The app does not build an LLM by itself.** The host service passes one in. Without one, `/locate` and `/ask` return 503 "LLM not configured".
+The FastAPI app lives in `ai_service/main.py` (`create_app(llm=..., retriever=...)`). If you leave out `retriever`, the app uses the Mini-RAG retriever when `LOCATOR_RAG=1` (section 6b), built once per process and shared by every app. Pass `retriever=None` for no retriever. **The app does not build an LLM by itself.** The host service passes one in. Without one, `/locate` and `/ask` return 503 "LLM not configured".
 
 For local testing, create `server.py` in the project root (don't commit it):
 
@@ -383,7 +383,7 @@ A plain `uv sync` removes it again. Use `uv sync --inexact` to keep it. `uv run 
 export LOCATOR_RAG=1
 ```
 
-`--rag` has no effect together with `--no-inferred`, because retriever hits only seed the inferred search. The other variables are in the table in section 5. In code, `build_retriever_from_env()` (in `ai_service/locator/mini_rag_retriever.py`) reads them, and `ai_service/main.py` passes the result to `create_app`. For the scripts, add `--rag` to `scripts/ask.py` or `scripts/demo.py`. If Mini-RAG is not installed, the models cannot load, or the index lock is taken, a warning with the exception type is logged and the app runs without a retriever. `/locate` and `/ask` keep working.
+`--rag` has no effect together with `--no-inferred`, because retriever hits only seed the inferred search. The other variables are in the table in section 5. In code, `build_retriever_from_env()` (in `ai_service/locator/mini_rag_retriever.py`) reads them. It builds the retriever once per process and caches it, failures included, and `create_app()` uses it unless you pass `retriever=` yourself. For the scripts, add `--rag` to `scripts/ask.py` or `scripts/demo.py`. If Mini-RAG is not installed, the models cannot load, or the index lock is taken, a warning with the exception type is logged and the app runs without a retriever. `/locate` and `/ask` keep working.
 
 ### First run downloads
 
@@ -394,7 +394,8 @@ The default local embedder (ONNX, bge-small) downloads about 130 MB the first ti
 - It lives in `LOCATOR_RAG_INDEX_DIR` (default `~/.cache/ai_service_locator/rag`), never inside the indexed repo.
 - Only text is embedded. Files that fail the safety rules (section 4) are never indexed. The index stores only `path`, line range and a content hash per chunk, so no repo text is stored there. Text for reranking is read back from the repo at search time.
 - Caps per repo: 5,000 files and 50 MB of text, in sorted path order. The rest is skipped with a warning.
-- **First request on a repo:** the service indexes it in the background and the request waits up to 20 s (`LOCATOR_RAG_WAIT_SECONDS`). If indexing is not done by then, that request runs without semantic hints and later requests use the index once it is ready. After that, a re-sync runs at most once per 60 s per repo, and only changed files are re-embedded.
+- **First request on a repo:** the service indexes it in the background and the request waits up to 20 s (`LOCATOR_RAG_WAIT_SECONDS`). If indexing is not done by then, that request runs without semantic hints and later requests use the index once it is ready. After that, a re-sync runs at most once per 60 s per repo, and only changed files are re-embedded. A request on an indexed repo never waits for a re-sync: it searches the existing index first and then starts the re-sync in the background. A request that arrives while that re-sync is still running gets no semantic hints, instead of waiting.
+- **First index time:** the local embedder does about 21 chunks/s on a laptop CPU. A repo at the 50 MB cap is about 45k chunks, so the first index takes roughly 35 to 45 minutes. Mini-RAG saves its progress after every batch, so a killed run resumes where it stopped. For large repos, run `scripts/index_repo.py` (below) before serving.
 - **Pre-build it** so the first request is fast:
 
   ```bash
@@ -403,7 +404,7 @@ The default local embedder (ONNX, bge-small) downloads about 130 MB the first ti
   uv run --no-sync python scripts/index_repo.py --repo ~/checkouts/my-repo --delete   # drop a repo from the index
   ```
 
-  Flags: `--embedder onnx|cohere`, `--delete`, and `--no-rerank` (quick pipeline checks only, see the reranker note above). If Mini-RAG is missing or the models cannot load, it prints a one-line message and exits with code 1. The script needs the index lock, so if a server is running it prints `index is in use by a running server; it will index automatically` and exits with code 2.
+  Flags: `--embedder onnx|cohere` and `--delete`. The script never loads the reranker, because indexing does not use it. If Mini-RAG is missing or the models cannot load, it prints a one-line message and exits with code 1. The script needs the index lock, so if a server is running it prints `index is in use by a running server; it will index automatically` and exits with code 2. On Windows (no file locking) it prints `index locking needs macOS/Linux` and exits with code 1.
 
 ### Run one worker
 
