@@ -348,7 +348,7 @@ Repowise indexes a repo's imports so the locator can add related files. It's ins
 
 ```bash
 cd /path/to/repo
-REPOWISE_OFFLINE=1 REPOWISE_TELEMETRY_DISABLED=1 uv run --project /path/to/resoure_locater repowise init . \
+REPOWISE_OFFLINE=1 REPOWISE_TELEMETRY_DISABLED=1 uv run --project /path/to/resource_locator repowise init . \
   --no-prose --no-editor-setup --no-hook --no-distill-hook \
   --no-claude-md --no-agents --no-codex --no-workspace -y
 ```
