@@ -1,0 +1,21 @@
+{
+  "id": "res-001",
+  "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/web-vm-01",
+  "name": "web-vm-01",
+  "type": "Microsoft.Compute/virtualMachines",
+  "category": "virtual_machine",
+  "resourceGroup": "prod-rg",
+  "region": "westeurope",
+  "tags": {
+    "env": "production"
+  },
+  "properties": {
+    "vmSize": "Standard_D2s_v3",
+    "osType": "Linux",
+    "provisioningState": "Succeeded"
+  },
+  "metrics": [
+    {"name": "Percentage CPU", "average": 41.2},
+    {"name": "Network In Total", "average": 1830221.0}
+  ]
+}
