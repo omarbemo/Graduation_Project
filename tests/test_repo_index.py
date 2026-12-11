@@ -204,3 +204,42 @@ def test_delete_drops_collection_and_manifest(idx, repo):
 def test_default_rejects_unknown_embedder(tmp_path):
     with pytest.raises(ValueError):
         RepoIndex.default(tmp_path, embedder="nope")
+
+
+def test_stale_points_from_crashed_first_sync_removed(tmp_path, repo, emb):
+    i = make(tmp_path, emb)
+    real = i.vectordb.insert_many
+    i.vectordb.insert_many = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+    with pytest.raises(RuntimeError):
+        i.sync(repo, ["a.py"])
+    i.vectordb.insert_many = real
+    # simulate v1 points that landed before the crash
+    i.vectordb.create_collection(i.collection_for(repo), 8)
+    i.vectordb.insert_many(
+        i.collection_for(repo), ["x"], [[0.1] * 8],
+        metadata=[{"path": "a.py", "start": 1, "end": 99, "sha256": "old"}],
+        record_ids=["00000000-0000-0000-0000-000000000001"], store_text=False,
+    )
+    (repo / "a.py").write_text("new = 1\n")
+    i.sync(repo, ["a.py"])
+    ps = payloads(i, repo)
+    i.vectordb.client.close()
+    assert {(p["metadata"]["start"], p["metadata"]["end"]) for p in ps} == {(1, 1)}
+
+
+def test_search_uses_embed_query(tmp_path, repo, emb):
+    queries = []
+    i = make(tmp_path, emb, embed_query=lambda q: queries.append(q) or [0.5] * 8)
+    i.sync(repo, ["a.py"])
+    emb.calls.clear()
+    hits = i.search(repo, "alpha_line_1", k=2)
+    i.vectordb.client.close()
+    assert queries == ["alpha_line_1"] and emb.calls == [] and hits
+
+
+def test_many_chunks_batched_in_64s(idx, repo, emb):
+    (repo / "big.py").write_text("\n".join(f"v{i} = {i}" for i in range(40 * 100)) + "\n")
+    s = idx.sync(repo, ["big.py"])
+    assert s.chunks > 64
+    assert [len(c) for c in emb.calls][0] == 64 and sum(map(len, emb.calls)) == s.chunks
+    assert len(payloads(idx, repo)) == s.chunks

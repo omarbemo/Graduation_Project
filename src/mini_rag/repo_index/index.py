@@ -7,6 +7,7 @@ caller-supplied `read_lines` callback. Not thread-safe: callers serialise per re
 
 import hashlib
 import json
+import logging
 import os
 import time
 import uuid
@@ -16,6 +17,8 @@ from typing import Callable, Optional
 
 from .chunking import CHUNKER_VERSION, chunk_file, embedding_text, looks_binary
 from .hybrid import hybrid_rank
+
+logger = logging.getLogger(__name__)
 
 EMBED_BATCH = 64
 ONNX_ID = "BAAI/bge-small-en-v1.5"
@@ -53,9 +56,11 @@ class RepoIndex:
         sparse_encoder=None,
         reranker=None,
         vectordb=None,
+        embed_query: Optional[Callable[[str], list]] = None,
     ):
         self.index_dir = Path(index_dir)
         self.embed = embed
+        self.embed_query = embed_query
         self.dim = dim
         self.embedder_id = embedder_id
         self.reranker = reranker
@@ -83,6 +88,7 @@ class RepoIndex:
             key = os.environ.get("COHERE_API_KEY")
             if not key:
                 raise ValueError("embedder 'cohere' needs the COHERE_API_KEY environment variable")
+            from mini_rag.stores.llm.LLMEnums import DocumentTypeEnum
             from mini_rag.stores.llm.providers.CohereProvider import CoHereProvider
 
             model = os.environ.get("COHERE_EMBEDDING_MODEL", COHERE_MODEL)
@@ -91,10 +97,19 @@ class RepoIndex:
             provider.set_embedding_model(model, dim)
 
             def embed(texts):
-                vectors = [provider.embed_text(t) for t in texts]
+                vectors = [
+                    provider.embed_text(t, document_type=DocumentTypeEnum.DOCUMENT.value)
+                    for t in texts
+                ]
                 if any(v is None for v in vectors):
                     raise RuntimeError("Cohere embedding failed")
                 return vectors
+
+            def embed_query(text):
+                v = provider.embed_text(text, document_type=DocumentTypeEnum.QUERY.value)
+                if v is None:
+                    raise RuntimeError("Cohere embedding failed")
+                return v
 
             embedder_id = f"cohere/{model}"
         else:
@@ -107,7 +122,10 @@ class RepoIndex:
             )
 
             reranker = OnnxRerankerProvider.from_pretrained()
-        return cls(index_dir, embed, dim, embedder_id, reranker=reranker)
+        return cls(
+            index_dir, embed, dim, embedder_id, reranker=reranker,
+            embed_query=embed_query if embedder == "cohere" else None,
+        )
 
     # -- naming / manifest -------------------------------------------------
 
@@ -155,7 +173,8 @@ class RepoIndex:
         self.vectordb.create_collection(collection, self.dim)
 
         wanted = list(dict.fromkeys(files))
-        gone = [p for p in manifest if p not in set(wanted)]
+        wanted_set = set(wanted)
+        gone = [p for p in manifest if p not in wanted_set]
         self.vectordb.delete_by_payload(collection, "metadata.path", gone)
         for p in gone:
             del manifest[p]
@@ -205,7 +224,8 @@ class RepoIndex:
                 continue
             try:
                 data = (repo_root / path).read_bytes()
-            except OSError:
+            except OSError as exc:
+                logger.warning("cannot read %s: %s", path, type(exc).__name__)
                 continue
             if looks_binary(data):
                 stats.skipped_binary += 1
@@ -219,8 +239,8 @@ class RepoIndex:
                 stats.unchanged_files += 1
                 continue
             chunks = chunk_file(path, data.decode("utf-8", errors="replace"))
-            if old:
-                self.vectordb.delete_by_payload(collection, "metadata.path", [path])
+            # Always clear: a crashed first sync can leave points without a manifest entry.
+            self.vectordb.delete_by_payload(collection, "metadata.path", [path])
             pending.extend((c, sha) for c in chunks)
             manifest[path] = [st.st_size, st.st_mtime_ns, sha]
             stats.indexed_files += 1
@@ -245,7 +265,7 @@ class RepoIndex:
         collection = self.collection_for(repo_root)
         if not self.vectordb.is_collection_existed(collection):
             return []
-        vector = self.embed([query])[0]
+        vector = self.embed_query(query) if self.embed_query else self.embed([query])[0]
         sparse = self.sparse.encode_query(query)
 
         def text_of(doc) -> str:
