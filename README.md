@@ -20,3 +20,27 @@ Collections made before this need one push with `do_reset: 1` to get BM25.
 ## tests
 
     uv run pytest
+
+## Repo index (library use)
+
+`mini_rag.repo_index.RepoIndex` is an incremental hybrid (dense + BM25, RRF) index
+of a code repo over local Qdrant. It needs no Mongo, server or `.env`, and it never
+walks a repo: it indexes only the file list you pass to `sync`.
+
+    from pathlib import Path
+    from mini_rag.repo_index import RepoIndex
+
+    idx = RepoIndex.default(Path("~/.cache/rag").expanduser(), embedder="onnx", rerank=True)
+    idx.sync(repo_root, ["src/a.py", "src/b.py"])   # re-embeds only changed files
+    hits = idx.search(repo_root, "where is auth handled", k=10,
+                      read_lines=lambda path, start, end: ...)  # text for reranking
+
+- `default(embedder="onnx" | "cohere")`: local bge-small-en-v1.5 (dim 384), or Cohere
+  with `COHERE_API_KEY` (`COHERE_EMBEDDING_MODEL` / `COHERE_EMBEDDING_SIZE` override).
+- `sync` chunks files (40 lines, 8 overlap), skips binary files, and tracks size,
+  mtime and SHA-256 in a manifest so unchanged files cost nothing. A change of
+  embedder, dimension or chunker version rebuilds the index.
+- `search` returns `SearchHit(path, start, end, score)` with 1-based inclusive lines.
+- It stores no text: Qdrant holds only `{path, start, end, sha256}` per chunk. The
+  reranker gets its text from your `read_lines` callback (without it, no rerank).
+- Not thread-safe; serialise calls per repo.

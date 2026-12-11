@@ -10,8 +10,12 @@ from .chunking import (
     looks_binary,
 )
 from .hybrid import hybrid_rank, rrf_fuse
+from .index import RepoIndex, SearchHit, SyncStats
 
 __all__ = [
+    "RepoIndex",
+    "SearchHit",
+    "SyncStats",
     "hybrid_rank",
     "rrf_fuse",
     "BINARY_SNIFF_BYTES",
