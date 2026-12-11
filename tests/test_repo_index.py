@@ -243,3 +243,88 @@ def test_many_chunks_batched_in_64s(idx, repo, emb):
     assert s.chunks > 64
     assert [len(c) for c in emb.calls][0] == 64 and sum(map(len, emb.calls)) == s.chunks
     assert len(payloads(idx, repo)) == s.chunks
+
+
+def _spy_deletes(i):
+    calls = []
+    real = i.vectordb.delete_by_payload
+
+    def spy(collection, key, values):
+        calls.append(list(values))
+        return real(collection, key, values)
+
+    i.vectordb.delete_by_payload = spy
+    return calls
+
+
+def test_fresh_sync_issues_no_per_file_deletes(idx, repo):
+    calls = _spy_deletes(idx)
+    idx.sync(repo, ["a.py", "b.py"])
+    assert [c for c in calls if c] == []
+
+
+def test_resync_clears_changed_paths_in_one_delete_per_flush(idx, repo):
+    idx.sync(repo, ["a.py", "b.py"])
+    (repo / "a.py").write_text("gamma = 1\n")
+    (repo / "b.py").write_text("delta = 2\n")
+    calls = _spy_deletes(idx)
+    idx.sync(repo, ["a.py", "b.py"])
+    assert [sorted(c) for c in calls if c] == [["a.py", "b.py"]]
+    ranges = {(p["metadata"]["path"], p["metadata"]["start"], p["metadata"]["end"])
+              for p in payloads(idx, repo)}
+    assert ranges == {("a.py", 1, 1), ("b.py", 1, 1)}
+
+
+def _big(n_chunks):
+    return "\n".join(f"v{i} = {i}" for i in range(32 * n_chunks + 8)) + "\n"
+
+
+def test_manifest_checkpointed_after_each_flush(tmp_path, repo, emb):
+    (repo / "b1.py").write_text(_big(70))
+    (repo / "b2.py").write_text(_big(70))
+    i = make(tmp_path, emb)
+    real = i.vectordb.insert_many
+
+    def failing(collection, **kw):
+        if any(m["path"] == "b2.py" for m in kw["metadata"]):
+            return False
+        return real(collection, **kw)
+
+    i.vectordb.insert_many = failing
+    with pytest.raises(RuntimeError):
+        i.sync(repo, ["b1.py", "b2.py"])
+    assert set(manifest(i, repo)["files"]) == {"b1.py"}
+    i.vectordb.insert_many = real
+    emb.calls.clear()
+    s = i.sync(repo, ["b1.py", "b2.py"])
+    i.vectordb.client.close()
+    assert s.unchanged_files == 1 and s.indexed_files == 1
+    assert emb.texts and all(t.startswith("path: b2.py\n") for t in emb.texts)
+    assert set(manifest(i, repo)["files"]) == {"b1.py", "b2.py"}
+
+
+def test_index_dirs_created_private(tmp_path, repo, emb):
+    i = make(tmp_path, emb)
+    i.sync(repo, ["a.py"])
+    i.vectordb.client.close()
+    assert (i.index_dir.stat().st_mode & 0o777) == 0o700
+    assert ((i.index_dir / "manifests").stat().st_mode & 0o777) == 0o700
+
+
+def test_cohere_provider_gets_2000_char_limit(tmp_path, monkeypatch):
+    import mini_rag.stores.llm.providers.CohereProvider as cp
+
+    seen = {}
+
+    class FakeProvider:
+        def __init__(self, **kw):
+            seen.update(kw)
+
+        def set_embedding_model(self, model, dim):
+            pass
+
+    monkeypatch.setenv("COHERE_API_KEY", "k")
+    monkeypatch.setattr(cp, "CoHereProvider", FakeProvider)
+    i = RepoIndex.default(tmp_path / "idx", embedder="cohere", rerank=False)
+    i.vectordb.client.close()
+    assert seen["default_input_max_characters"] == 2000

@@ -173,6 +173,12 @@ class QdrantDBProvider(VectorDBInterface):
         )
         return [[self._to_document(p) for p in r.points] for r in responses]
 
+    def count_points(self, collection_name: str) -> int:
+        """Exact number of points in the collection; 0 when it does not exist."""
+        if not self.is_collection_existed(collection_name):
+            return 0
+        return self.client.count(collection_name=collection_name, exact=True).count
+
     def delete_by_payload(self, collection_name: str, key: str, values: list) -> None:
         """Delete every point whose payload `key` matches one of `values`."""
         if not values or not self.is_collection_existed(collection_name):

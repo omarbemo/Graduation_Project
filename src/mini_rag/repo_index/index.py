@@ -59,6 +59,7 @@ class RepoIndex:
         embed_query: Optional[Callable[[str], list]] = None,
     ):
         self.index_dir = Path(index_dir)
+        self.index_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.embed = embed
         self.embed_query = embed_query
         self.dim = dim
@@ -93,7 +94,8 @@ class RepoIndex:
 
             model = os.environ.get("COHERE_EMBEDDING_MODEL", COHERE_MODEL)
             dim = int(os.environ.get("COHERE_EMBEDDING_SIZE", COHERE_DIM))
-            provider = CoHereProvider(api_key=key)
+            # Chunks reach ~1,520 chars with the path prefix; the provider default is 1,000.
+            provider = CoHereProvider(api_key=key, default_input_max_characters=2000)
             provider.set_embedding_model(model, dim)
 
             def embed(texts):
@@ -155,7 +157,7 @@ class RepoIndex:
 
     def _save_manifest(self, collection: str, files: dict) -> None:
         path = self._manifest_path(collection)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps({"version": self._version(), "files": files}))
         os.replace(tmp, path)
@@ -171,6 +173,9 @@ class RepoIndex:
         if manifest and not self.vectordb.is_collection_existed(collection):
             manifest = {}
         self.vectordb.create_collection(collection, self.dim)
+        # An empty collection has nothing to clear. A crashed first sync leaves points
+        # but no manifest, so decide by the point count, not by the manifest.
+        fresh = self.vectordb.count_points(collection) == 0
 
         wanted = list(dict.fromkeys(files))
         wanted_set = set(wanted)
@@ -181,8 +186,14 @@ class RepoIndex:
         stats.removed_files = len(gone)
 
         pending: list = []  # (CodeChunk, sha256)
+        staged: dict = {}  # manifest entries of files whose chunks are in `pending`
+        to_clear: list = []  # paths whose old points go before the next insert
 
         def flush():
+            if not pending and not to_clear:
+                return
+            # One delete per flush; it runs before the inserts that replace those points.
+            self.vectordb.delete_by_payload(collection, "metadata.path", to_clear)
             for i in range(0, len(pending), EMBED_BATCH):
                 part = pending[i : i + EMBED_BATCH]
                 texts = [embedding_text(c) for c, _ in part]
@@ -208,13 +219,22 @@ class RepoIndex:
                 if ok is False:
                     raise RuntimeError("inserting chunks into the vector store failed")
             pending.clear()
+            to_clear.clear()
+            manifest.update(staged)
+            staged.clear()
+            # Checkpoint: a killed sync resumes from here instead of from zero.
+            self._save_manifest(collection, manifest)
+
+        def clear(path):
+            if not fresh:
+                to_clear.append(path)
 
         for path in wanted:
             try:
                 st = (repo_root / path).stat()
             except OSError:
                 if path in manifest:
-                    self.vectordb.delete_by_payload(collection, "metadata.path", [path])
+                    clear(path)
                     del manifest[path]
                     stats.removed_files += 1
                 continue
@@ -230,7 +250,7 @@ class RepoIndex:
             if looks_binary(data):
                 stats.skipped_binary += 1
                 if old:
-                    self.vectordb.delete_by_payload(collection, "metadata.path", [path])
+                    clear(path)
                     del manifest[path]
                 continue
             sha = hashlib.sha256(data).hexdigest()
@@ -239,10 +259,10 @@ class RepoIndex:
                 stats.unchanged_files += 1
                 continue
             chunks = chunk_file(path, data.decode("utf-8", errors="replace"))
-            # Always clear: a crashed first sync can leave points without a manifest entry.
-            self.vectordb.delete_by_payload(collection, "metadata.path", [path])
+            # Clear even without a manifest entry: a crashed sync can leave points behind.
+            clear(path)
             pending.extend((c, sha) for c in chunks)
-            manifest[path] = [st.st_size, st.st_mtime_ns, sha]
+            staged[path] = [st.st_size, st.st_mtime_ns, sha]
             stats.indexed_files += 1
             stats.chunks += len(chunks)
             if len(pending) >= EMBED_BATCH:
