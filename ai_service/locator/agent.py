@@ -70,6 +70,7 @@ class State(TypedDict, total=False):
     reason: str
     kept: list[dict] | None
     reads: list[str]
+    semantic_hits: list[Hit]
 
 
 # ---------------------------------------------------------------- tools
@@ -449,8 +450,7 @@ def locate(
             out["reason"] = "step_cap"
         return out
 
-    def search_node(state: State) -> State:
-        reads: list[str] = []
+    def semantic_node(state: State) -> State:
         hits: list[Hit] = []
         if retriever:
             try:
@@ -459,6 +459,12 @@ def locate(
                 )
             except Exception as exc:  # noqa: BLE001 - retriever failures are non-fatal
                 log.warning("retriever failed: %s", type(exc).__name__)
+                hits = []
+        return {"semantic_hits": hits}
+
+    def search_node(state: State) -> State:
+        reads: list[str] = []
+        hits = state.get("semantic_hits", [])
         messages: list[BaseMessage] = [
             SystemMessage(SEARCH_PROTOCOL),
             HumanMessage(_search_prompt(
@@ -505,6 +511,7 @@ def locate(
     builder.add_node("anchors", anchors_node)
     builder.add_node("expand", expand_node)
     builder.add_node("agent", agent_node)
+    builder.add_node("semantic_retrieve", semantic_node)
     builder.add_node("search", search_node)
     builder.add_node("finalize", finalize_node)
     builder.set_entry_point("anchors")
@@ -512,9 +519,10 @@ def locate(
     def after_anchors(s: State) -> str:
         if s["reason"] != "no_anchor":
             return "expand"
-        return "search" if allow_inferred and name else END
+        return "semantic_retrieve" if allow_inferred and name else END
 
     builder.add_conditional_edges("anchors", after_anchors)
+    builder.add_edge("semantic_retrieve", "search")
     builder.add_edge("search", END)
     builder.add_edge("expand", "agent")
     builder.add_edge("agent", "finalize")

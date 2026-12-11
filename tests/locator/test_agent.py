@@ -658,3 +658,70 @@ def test_search_retriever_hits_survive_seed_cap(tmp_path: Path):
 def test_malformed_retriever_hits_are_non_fatal():
     result = _search(_llm(_final()), retriever=StubRetriever([{"path": "a.py"}, 5]))
     assert result.reason == "no_anchor"
+
+
+# ------------------------------------------------ semantic_retrieve node
+
+
+def test_semantic_retrieve_runs_only_on_inferred_path():
+    anchored = StubRetriever([])
+    llm = _llm(_final())
+    result = locate(
+        _func_resource("orders-func"), REPO, NullGraph(), llm, INTENT,
+        allow_inferred=True, retriever=anchored,
+    )
+    assert anchored.queries == []
+
+    inferred = StubRetriever([])
+    _search(_llm(_final()), retriever=inferred)
+    assert len(inferred.queries) == 1
+
+
+def test_semantic_hits_seed_search_prompt(tmp_path: Path):
+    from ai_service.locator.retriever import Hit
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "orders_processor.py").write_text("x = 1\n")
+    llm = _llm(_final())
+    locate(
+        _absent_resource(), tmp_path, NullGraph(), llm, INTENT, allow_inferred=True,
+        retriever=StubRetriever([Hit("src/orders_processor.py")]),
+    )
+    assert "- src/orders_processor.py" in llm.received[0][1]
+
+
+def test_semantic_retrieve_failure_is_non_fatal(caplog):
+    class Boom:
+        def search(self, repo, query, k=10):
+            raise RuntimeError("secret-detail")
+
+    with caplog.at_level("WARNING"):
+        result = _search(_llm(_final()), retriever=Boom())
+
+    assert result.reason == "no_anchor"
+    assert "RuntimeError" in caplog.text
+    assert "secret-detail" not in caplog.text
+
+
+def test_graph_wires_semantic_retrieve_before_search(monkeypatch):
+    from langgraph.graph import StateGraph
+
+    from ai_service.locator import agent
+
+    nodes: list[str] = []
+    edges: list[tuple[str, str]] = []
+
+    class Spy(StateGraph):
+        def add_node(self, name, *a, **kw):
+            nodes.append(name)
+            return super().add_node(name, *a, **kw)
+
+        def add_edge(self, start, end):
+            edges.append((start, end))
+            return super().add_edge(start, end)
+
+    monkeypatch.setattr(agent, "StateGraph", Spy)
+    _search(_llm(_final()))
+
+    assert "semantic_retrieve" in nodes
+    assert ("semantic_retrieve", "search") in edges
