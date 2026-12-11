@@ -1,7 +1,6 @@
 """Adapter from the locator's Retriever protocol to Mini-RAG's RepoIndex (duck-typed)."""
 from __future__ import annotations
 
-import fcntl
 import logging
 import os
 import threading
@@ -152,6 +151,8 @@ DEFAULT_INDEX_DIR = "~/.cache/ai_service_locator/rag"
 
 def acquire_index_lock(index_dir: Path) -> IO | None:
     """Take the exclusive index lock; the caller keeps the handle open. None if held."""
+    import fcntl  # POSIX only; imported here so the module loads on Windows
+
     index_dir.mkdir(parents=True, exist_ok=True)
     handle = open(index_dir / "locator.lock", "a+")
     try:

@@ -35,12 +35,25 @@ def main() -> int:
     embedder = a.embedder or os.environ.get("LOCATOR_RAG_EMBEDDER", "onnx")
     repo = Path(a.repo).resolve()
 
-    lock = acquire_index_lock(index_dir)
+    try:
+        lock = acquire_index_lock(index_dir)
+    except OSError as exc:
+        print(f"cannot use index dir {index_dir} ({type(exc).__name__}); check LOCATOR_RAG_INDEX_DIR is writable")
+        return 1
     if lock is None:
         print("index is in use by a running server; it will index automatically")
         return 2
     try:
-        index = _load_repo_index_cls().default(index_dir, embedder=embedder, rerank=not a.no_rerank)
+        try:
+            repo_index_cls = _load_repo_index_cls()
+        except ImportError:
+            print("Mini-RAG is not installed; run: uv pip install -e ../Mini-RAG")
+            return 1
+        try:
+            index = repo_index_cls.default(index_dir, embedder=embedder, rerank=not a.no_rerank)
+        except Exception as exc:  # noqa: BLE001 - e.g. offline model download
+            print(f"could not load the index/models ({type(exc).__name__}); check network and disk for the first model download")
+            return 1
         if a.delete:
             index.delete(repo)
             print(f"deleted {repo} from the index")

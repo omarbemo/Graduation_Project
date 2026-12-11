@@ -29,7 +29,7 @@ Check: `rg --version` must print a version. Without `rg`, every locate call fail
 git clone https://github.com/omarbemo/resource_locator.git
 cd resource_locator
 uv sync                 # creates .venv and installs app + dev dependencies
-uv run pytest -q        # expect: 185 passed, 2 deselected
+uv run pytest -q        # expect: 189 passed, 2 deselected
 ```
 
 The deselected tests are the integration tests: one needs a real Repowise index (see section 6), the other real Mini-RAG models (see section 6b).
@@ -383,11 +383,11 @@ A plain `uv sync` removes it again. Use `uv sync --inexact` to keep it. `uv run 
 export LOCATOR_RAG=1
 ```
 
-The other variables are in the table in section 5. In code, `build_retriever_from_env()` (in `ai_service/locator/mini_rag_retriever.py`) reads them, and `ai_service/main.py` passes the result to `create_app`. For the scripts, add `--rag` to `scripts/ask.py` or `scripts/demo.py`. If Mini-RAG is not installed, the models cannot load, or the index lock is taken, a warning with the exception type is logged and the app runs without a retriever. `/locate` and `/ask` keep working.
+`--rag` has no effect together with `--no-inferred`, because retriever hits only seed the inferred search. The other variables are in the table in section 5. In code, `build_retriever_from_env()` (in `ai_service/locator/mini_rag_retriever.py`) reads them, and `ai_service/main.py` passes the result to `create_app`. For the scripts, add `--rag` to `scripts/ask.py` or `scripts/demo.py`. If Mini-RAG is not installed, the models cannot load, or the index lock is taken, a warning with the exception type is logged and the app runs without a retriever. `/locate` and `/ask` keep working.
 
 ### First run downloads
 
-The default local embedder (ONNX, bge-small) downloads about 130 MB the first time, and the reranker about 570 MB. If you do not want the reranker, set `LOCATOR_RAG_RERANK=0`. Search is then a bit less precise but much lighter. Cohere is used only when you set `LOCATOR_RAG_EMBEDDER=cohere`, and there is no fallback between embedders.
+The default local embedder (ONNX, bge-small) downloads about 130 MB the first time, and the reranker about 570 MB. `LOCATOR_RAG_RERANK=0` skips the reranker, but it substantially lowers retrieval quality: on the `semantic_app` test fixture, `orders_processor.py` ranks 1st with the reranker and 7th of 13 without it, which misses the top-5 cutoff. Use it for quick pipeline checks only. Cohere is used only when you set `LOCATOR_RAG_EMBEDDER=cohere`, and there is no fallback between embedders.
 
 ### The index
 
@@ -398,12 +398,12 @@ The default local embedder (ONNX, bge-small) downloads about 130 MB the first ti
 - **Pre-build it** so the first request is fast:
 
   ```bash
-  uv run --no-sync python scripts/index_repo.py --repo ~/checkouts/my-repo --no-rerank
+  uv run --no-sync python scripts/index_repo.py --repo ~/checkouts/my-repo
   # prints: files indexed / removed / unchanged / chunks / seconds
   uv run --no-sync python scripts/index_repo.py --repo ~/checkouts/my-repo --delete   # drop a repo from the index
   ```
 
-  Flags: `--embedder onnx|cohere`, `--no-rerank`, `--delete`. The script needs the index lock, so if a server is running it prints `index is in use by a running server; it will index automatically` and exits with code 2.
+  Flags: `--embedder onnx|cohere`, `--delete`, and `--no-rerank` (quick pipeline checks only, see the reranker note above). If Mini-RAG is missing or the models cannot load, it prints a one-line message and exits with code 1. The script needs the index lock, so if a server is running it prints `index is in use by a running server; it will index automatically` and exits with code 2.
 
 ### Run one worker
 
