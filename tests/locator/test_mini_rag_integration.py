@@ -17,7 +17,7 @@ def test_semantic_app_retrieves_orders_processor(tmp_path):
 
     repo = tmp_path / "repo"
     shutil.copytree(FIXTURE, repo)
-    index = RepoIndex.default(tmp_path / "index", rerank=False)
+    index = RepoIndex.default(tmp_path / "index", rerank=True)
     retriever = MiniRagRetriever(index, wait_seconds=600)
     hits = retriever.search(repo, "ord-proc-fn-prod Microsoft.Web/sites function_app", k=5)
     paths = [h.path for h in hits[:5]]
