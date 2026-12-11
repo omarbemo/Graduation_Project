@@ -2,7 +2,7 @@ import os
 
 # Settings are required at import time by the controllers; tests need no real
 # services, so give harmless values when no .env is present.
-for key, value in {
+SETTINGS = {
     "APP_NAME": "MINI_RAG_TEST",
     "VERSION": "0",
     "KEY": "x",
@@ -26,5 +26,6 @@ for key, value in {
     "INPUT_DAFAULT_MAX_CHARACTERS": "1024",
     "GENERATION_DAFAULT_MAX_TOKENS": "200",
     "GENERATION_DAFAULT_TEMPERATURE": "0.1",
-}.items():
+}
+for key, value in SETTINGS.items():
     os.environ.setdefault(key, value)
