@@ -124,18 +124,35 @@ class MiniRagRetriever:
     def search(self, repo: Path, query: str, k: int = 10) -> list[Hit]:
         repo = repo.resolve()
         deadline = time.monotonic() + self._wait
-        st = self._maybe_start_sync(repo)
-        thread = st.thread
-        if thread is not None:
-            thread.join(max(deadline - time.monotonic(), 0))
-            if thread.is_alive() and not st.has_synced:
+        with self._states_lock:
+            st = self._states.setdefault(repo, _RepoState())
+        if not st.has_synced:
+            # First sync: wait for it up to the budget, else run without hints.
+            st = self._maybe_start_sync(repo)
+            thread = st.thread
+            if thread is not None:
+                thread.join(max(deadline - time.monotonic(), 0))
+            if not st.has_synced:
                 log.info("index not ready for %s", repo)
                 return []
-        if not st.has_synced:
-            return []
-        if not st.lock.acquire(timeout=max(deadline - time.monotonic(), 0)):
-            log.info("index busy for %s", repo)
-            return []
+            return self._search_locked(repo, st, query, k, deadline)
+        # Already indexed: search the existing index first, then start a due re-sync
+        # in the background. Sync and search share st.lock (RepoIndex is not
+        # thread-safe), so a search never waits behind a whole re-sync.
+        try:
+            return self._search_locked(repo, st, query, k, deadline)
+        finally:
+            self._maybe_start_sync(repo)
+
+    def _search_locked(
+        self, repo: Path, st: _RepoState, query: str, k: int, deadline: float
+    ) -> list[Hit]:
+        # Wait only for other searches (short); give up at once if a sync holds the lock.
+        while not st.lock.acquire(timeout=min(0.05, max(deadline - time.monotonic(), 0))):
+            syncing = st.thread is not None and st.thread.is_alive()
+            if syncing or time.monotonic() >= deadline:
+                log.info("index busy for %s", repo)
+                return []
         try:
             found = self._index.search(repo, query, k, make_read_lines(repo))
             return [Hit(h.path, h.start, h.end, h.score) for h in found]
@@ -153,7 +170,7 @@ def acquire_index_lock(index_dir: Path) -> IO | None:
     """Take the exclusive index lock; the caller keeps the handle open. None if held."""
     import fcntl  # POSIX only; imported here so the module loads on Windows
 
-    index_dir.mkdir(parents=True, exist_ok=True)
+    index_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     handle = open(index_dir / "locator.lock", "a+")
     try:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -169,8 +186,36 @@ def _load_repo_index_cls() -> Any:
     return RepoIndex
 
 
+_env_lock = threading.Lock()
+_env_cache: list[MiniRagRetriever | None] = []  # empty = not built yet in this process
+
+
 def build_retriever_from_env() -> MiniRagRetriever | None:
-    """Build the Mini-RAG retriever when LOCATOR_RAG=1; any failure logs and returns None."""
+    """The per-process Mini-RAG retriever when LOCATOR_RAG=1, else None.
+
+    Built once and cached, failures included: the index lock is per process, so a
+    second build in the same process would fail with "lock held". Unset LOCATOR_RAG
+    returns None without caching or loading anything.
+    """
+    if os.environ.get("LOCATOR_RAG") != "1":
+        return None
+    with _env_lock:
+        if not _env_cache:
+            _env_cache.append(_build_retriever_from_env())
+        return _env_cache[0]
+
+
+def _reset_retriever_cache() -> None:
+    """Forget the cached retriever and release its index lock (tests)."""
+    with _env_lock:
+        for r in _env_cache:
+            if r is not None and r._lock_handle is not None:
+                r._lock_handle.close()
+        _env_cache.clear()
+
+
+def _build_retriever_from_env() -> MiniRagRetriever | None:
+    """Build the Mini-RAG retriever; any failure logs and returns None."""
     if os.environ.get("LOCATOR_RAG") != "1":
         return None
     index_dir = Path(os.environ.get("LOCATOR_RAG_INDEX_DIR") or DEFAULT_INDEX_DIR).expanduser()

@@ -89,6 +89,20 @@ def test_read_lines_rejects_escape_and_secrets(tmp_path):
     assert rl("f.py", 2, 3) == "l2\nl3"
 
 
+def test_read_lines_crlf(tmp_path):
+    repo = tmp_path
+    (repo / "f.py").write_bytes(b"l1\r\nl2\r\nl3\r\nl4\r\n")
+    assert make_read_lines(repo)("f.py", 2, 3) == "l2\nl3"
+
+
+def test_symlinked_file_not_listed(tmp_path):
+    repo = _repo(tmp_path / "repo", {"src/app.py": "x\n"})
+    (tmp_path / "outside.py").write_text("secret\n")
+    (repo / "link.py").symlink_to(tmp_path / "outside.py")
+    (repo / "inner_link.py").symlink_to(repo / "src" / "app.py")
+    assert list_index_files(repo) == ["src/app.py"]
+
+
 def test_read_lines_file_changed_shorter(tmp_path):
     repo = _repo(tmp_path, {"f.py": "l1\nl2\n"})
     rl = make_read_lines(repo)
@@ -115,22 +129,28 @@ def test_slow_first_sync_returns_empty_within_budget(tmp_path):
     assert len(idx.sync_calls) == 1
 
 
-def test_resync_slow_uses_existing_index(tmp_path):
+def test_resync_due_or_running_never_blocks_search(tmp_path):
     repo = _repo(tmp_path, {"src/app.py": "x\n"})
     now = [0.0]
     idx = FakeIndex()
-    r = MiniRagRetriever(idx, wait_seconds=0.05, sync_interval=60, clock=lambda: now[0])
+    r = MiniRagRetriever(idx, wait_seconds=5, sync_interval=60, clock=lambda: now[0])
     assert r.search(repo, "q")
     gate = threading.Event()
     idx.gate = gate
     idx.started.clear()
-    now[0] = 100
-    # background resync holds the repo lock, search cannot get it within budget
-    assert r.search(repo, "q") == []
-    assert idx.started.wait(10)
+    now[0] = 100  # a re-sync is due
+    t0 = time.monotonic()
+    assert r.search(repo, "q") == [Hit("src/app.py", 1, 5, 0.9)]
+    assert time.monotonic() - t0 < 1  # budget is 5 s
+    assert idx.started.wait(10)  # the due re-sync started after the search
+    # while the slow re-sync runs, a search does not wait for it
+    t0 = time.monotonic()
+    r.search(repo, "q")
+    assert time.monotonic() - t0 < 1
     gate.set()
     r._states[repo.resolve()].thread.join(10)
     assert r.search(repo, "q")
+    assert len(idx.sync_calls) == 2
 
 
 def test_concurrent_searches_single_sync(tmp_path):
@@ -161,6 +181,7 @@ def test_throttle(tmp_path):
     assert len(idx.sync_calls) == 1
     now[0] = 71
     r.search(repo, "q")
+    r._states[repo.resolve()].thread.join(10)  # re-sync runs in the background
     assert len(idx.sync_calls) == 2
 
 
@@ -291,3 +312,45 @@ def test_create_app_without_rag_has_no_retriever():
     from ai_service.main import create_app
 
     assert create_app().state.retriever is None
+
+
+# ---- create_app uses one per-process env retriever ----------------------------
+
+
+def test_create_app_uses_env_retriever_once(monkeypatch, tmp_path):
+    from ai_service.main import create_app
+
+    monkeypatch.setenv("LOCATOR_RAG", "1")
+    monkeypatch.setenv("LOCATOR_RAG_INDEX_DIR", str(tmp_path))
+    cls = _fake_repo_index_cls()
+    monkeypatch.setattr(mrr, "_load_repo_index_cls", lambda: cls)
+    llm = object()
+    a1 = create_app(llm=llm)
+    a2 = create_app(llm=llm)
+    assert isinstance(a1.state.retriever, MiniRagRetriever)
+    assert a1.state.llm is llm
+    assert a2.state.retriever is a1.state.retriever
+    assert len(cls.calls) == 1  # built once, no "lock held" on the second app
+    assert create_app(llm=llm, retriever=None).state.retriever is None
+
+
+def test_build_retriever_failure_is_cached(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCATOR_RAG", "1")
+    monkeypatch.setenv("LOCATOR_RAG_INDEX_DIR", str(tmp_path))
+    calls = []
+
+    def boom():
+        calls.append(1)
+        raise ImportError("no mini_rag")
+
+    monkeypatch.setattr(mrr, "_load_repo_index_cls", boom)
+    assert mrr.build_retriever_from_env() is None
+    assert mrr.build_retriever_from_env() is None
+    assert len(calls) == 1
+
+
+def test_index_lock_dir_is_private(tmp_path):
+    handle = mrr.acquire_index_lock(tmp_path / "new" / "idx")
+    assert handle is not None
+    handle.close()
+    assert ((tmp_path / "new" / "idx").stat().st_mode & 0o777) == 0o700

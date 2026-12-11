@@ -1,9 +1,10 @@
 """Build or remove the Mini-RAG index for one repo (needs `uv pip install -e ../Mini-RAG`).
 
-  uv run --no-sync python scripts/index_repo.py --repo <path> [--embedder onnx|cohere] [--no-rerank]
+  uv run --no-sync python scripts/index_repo.py --repo <path> [--embedder onnx|cohere]
   uv run --no-sync python scripts/index_repo.py --repo <path> --delete
 
-Exits 2 if a running server holds the index lock.
+Exits 2 if a running server holds the index lock. Syncing never uses the reranker,
+so it is never loaded here.
 """
 import argparse
 import os
@@ -27,7 +28,6 @@ def main() -> int:
     ap.add_argument("--repo", required=True)
     ap.add_argument("--delete", action="store_true", help="remove this repo from the index")
     ap.add_argument("--embedder", choices=["onnx", "cohere"], default=None)
-    ap.add_argument("--no-rerank", action="store_true")
     a = ap.parse_args()
     load_dotenv(ROOT / ".env")
 
@@ -37,6 +37,9 @@ def main() -> int:
 
     try:
         lock = acquire_index_lock(index_dir)
+    except ImportError:  # no fcntl (Windows)
+        print("index locking needs macOS/Linux")
+        return 1
     except OSError as exc:
         print(f"cannot use index dir {index_dir} ({type(exc).__name__}); check LOCATOR_RAG_INDEX_DIR is writable")
         return 1
@@ -50,7 +53,7 @@ def main() -> int:
             print("Mini-RAG is not installed; run: uv pip install -e ../Mini-RAG")
             return 1
         try:
-            index = repo_index_cls.default(index_dir, embedder=embedder, rerank=not a.no_rerank)
+            index = repo_index_cls.default(index_dir, embedder=embedder, rerank=False)
         except Exception as exc:  # noqa: BLE001 - e.g. offline model download
             print(f"could not load the index/models ({type(exc).__name__}); check network and disk for the first model download")
             return 1

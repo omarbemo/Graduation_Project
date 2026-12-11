@@ -12,9 +12,18 @@ from ai_service.locator.mini_rag_retriever import build_retriever_from_env
 from ai_service.locator.retriever import Retriever
 
 
+_ENV = object()  # sentinel: "use the retriever from the environment"
+
+
 def create_app(
-    llm: BaseChatModel | None = None, retriever: Retriever | None = None
+    llm: BaseChatModel | None = None, retriever: Retriever | None | object = _ENV
 ) -> FastAPI:
+    """Without `retriever`, use the per-process env retriever (LOCATOR_RAG=1).
+
+    Pass `retriever=None` for no retriever.
+    """
+    if retriever is _ENV:
+        retriever = build_retriever_from_env()
     app = FastAPI(title="ai_service")
     app.state.llm = llm
     app.state.retriever = retriever
@@ -22,4 +31,4 @@ def create_app(
     return app
 
 
-app = create_app(retriever=build_retriever_from_env())
+app = create_app()
