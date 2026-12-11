@@ -26,8 +26,8 @@ Check: `rg --version` must print a version. Without `rg`, every locate call fail
 ### Install and test
 
 ```bash
-git clone <repo-url> resoure_locater
-cd resoure_locater
+git clone https://github.com/omarbemo/resource_locator.git
+cd resource_locator
 uv sync                 # creates .venv and installs app + dev dependencies
 uv run pytest -q        # expect: 115 passed, 1 deselected
 ```
