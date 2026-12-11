@@ -8,7 +8,6 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from pydantic import BaseModel
 
 from ai_service.locator.agent import (
-    CORRECTION,
     MAX_LLM_ERRORS,
     _list_dir,
     _parse,
@@ -20,6 +19,10 @@ from ai_service.locator.retriever import Retriever, filter_hits
 MAX_ANSWER_CHARS = 4000
 MAX_SOURCES = 20
 SEARCH_HITS = 10
+ASK_CORRECTION = (
+    'Your reply was not a valid JSON object. Reply with exactly one JSON object: '
+    '{"tool": ..., "args": {...}} or {"answer": "<text>", "sources": [{"path": ..., "start": ..., "end": ...}]}.'
+)
 FALLBACK_ANSWER = "I could not find an answer within the step limit."
 
 PROTOCOL = """You answer questions about a code repository. You are read-only.
@@ -87,7 +90,7 @@ def ask(
     ]
     steps = errors = 0
     while steps < max_steps and errors < MAX_LLM_ERRORS:
-        reply, errors = invoke_guarded(llm, messages, errors)
+        reply, errors = invoke_guarded(llm, messages, errors, ASK_CORRECTION)
         steps += 1
         if reply is None:
             continue
@@ -95,7 +98,7 @@ def ask(
         messages.append(AIMessage(text))
         parsed = _parse(text)
         if parsed is None:
-            messages.append(HumanMessage(CORRECTION))
+            messages.append(HumanMessage(ASK_CORRECTION))
         elif "answer" in parsed:
             answer = str(parsed["answer"]).strip()[:MAX_ANSWER_CHARS]
             return AskResult(answer=answer, sources=_sources(parsed.get("sources"), reads), steps=steps)

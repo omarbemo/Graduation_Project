@@ -204,17 +204,19 @@ def _valid_final(value: Any) -> list[dict]:
     ]
 
 
-def invoke_guarded(llm: BaseChatModel, messages: list[BaseMessage], errors: int) -> tuple[Any, int]:
+def invoke_guarded(
+    llm: BaseChatModel, messages: list[BaseMessage], errors: int, correction: str = CORRECTION
+) -> tuple[Any, int]:
     """Call the model; a provider failure never propagates.
 
     Returns (reply, consecutive_errors). reply is None on failure, in which case
-    CORRECTION is appended to messages. Only the exception type is logged.
+    `correction` is appended to messages. Only the exception type is logged.
     """
     try:
         reply = llm.invoke(messages)
     except Exception as exc:  # noqa: BLE001 - any provider failure is non-fatal
         log.warning("LLM call failed: %s", type(exc).__name__)
-        messages.append(HumanMessage(CORRECTION))
+        messages.append(HumanMessage(correction))
         return None, errors + 1
     return reply, 0
 
@@ -444,7 +446,12 @@ def locate(
 
     def search_node(state: State) -> State:
         reads: list[str] = []
-        hits = retriever.search(repo, f"{name} {resource.type} {resource.category}") if retriever else []
+        hits: list[Hit] = []
+        if retriever:
+            try:
+                hits = retriever.search(repo, f"{name} {resource.type} {resource.category}")
+            except Exception as exc:  # noqa: BLE001 - retriever failures are non-fatal
+                log.warning("retriever failed: %s", type(exc).__name__)
         messages: list[BaseMessage] = [
             SystemMessage(SEARCH_PROTOCOL),
             HumanMessage(_search_prompt(

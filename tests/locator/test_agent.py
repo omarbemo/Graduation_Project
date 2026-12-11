@@ -624,3 +624,14 @@ def test_retriever_hits_alone_never_become_results():
     result = _search(llm, retriever=StubRetriever([Hit("helpers/storage.py")]))
     assert result.reason == "no_anchor"
     assert result.files == []
+
+
+def test_raising_retriever_is_non_fatal(caplog):
+    class Boom:
+        def search(self, repo, query, k=10):
+            raise RuntimeError("secret-detail")
+
+    result = _search(_llm(_final()), retriever=Boom())
+
+    assert result.reason == "no_anchor"
+    assert "secret-detail" not in caplog.text

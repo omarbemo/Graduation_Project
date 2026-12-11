@@ -4,8 +4,7 @@ from pathlib import Path
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
 from ai_service.locator import ask as ask_mod
-from ai_service.locator.agent import CORRECTION
-from ai_service.locator.ask import FALLBACK_ANSWER, ask
+from ai_service.locator.ask import ASK_CORRECTION, FALLBACK_ANSWER, ask
 from ai_service.locator.retriever import Hit
 
 REPO = Path(__file__).parent / "fixtures" / "functions_app"
@@ -121,7 +120,8 @@ def test_unparseable_reply_gets_correction_and_counts():
     llm = _llm("not json at all", _answer())
     result = ask(REPO, "q", llm)
     assert result.steps == 2
-    assert llm.received[1][-1] == CORRECTION
+    assert llm.received[1][-1] == ASK_CORRECTION
+    assert '"answer"' in ASK_CORRECTION and '"final"' not in ASK_CORRECTION
 
 
 class RaisingLLM(FakeListChatModel):
@@ -134,3 +134,19 @@ def test_three_provider_errors_fall_back(caplog):
     assert result.answer == FALLBACK_ANSWER
     assert result.steps == 3
     assert "secret-detail" not in caplog.text
+
+
+def test_provider_error_appends_ask_correction():
+    class FlakyLLM(RecordingLLM):
+        n: int = 0
+
+        def _call(self, messages, *args, **kwargs):
+            self.n += 1
+            if self.n == 1:
+                raise RuntimeError("boom")
+            return super()._call(messages, *args, **kwargs)
+
+    llm = FlakyLLM(responses=[json.dumps(_answer())], received=[])
+    result = ask(REPO, "q", llm)
+    assert llm.received[0][-1] == ASK_CORRECTION
+    assert result.steps == 2
