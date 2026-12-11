@@ -1,0 +1,191 @@
+import logging
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from ai_service.locator import mini_rag_retriever as mrr
+from ai_service.locator.mini_rag_retriever import (
+    MiniRagRetriever,
+    list_index_files,
+    make_read_lines,
+)
+from ai_service.locator.retriever import Hit
+
+
+@dataclass
+class FakeHit:
+    path: str
+    start: int
+    end: int
+    score: float
+
+
+class FakeIndex:
+    def __init__(self, gate: threading.Event | None = None, fail: bool = False):
+        self.gate = gate
+        self.fail = fail
+        self.sync_calls: list[list[str]] = []
+        self.search_calls: list[tuple] = []
+        self.started = threading.Event()
+        self.hits = [FakeHit("src/app.py", 1, 5, 0.9)]
+
+    def sync(self, repo_root, files):
+        self.sync_calls.append(list(files))
+        self.started.set()
+        if self.gate is not None:
+            assert self.gate.wait(10)
+        if self.fail:
+            raise RuntimeError("secret detail")
+
+    def search(self, repo_root, query, k=10, read_lines=None):
+        self.search_calls.append((repo_root, query, k, read_lines))
+        return self.hits
+
+
+def _repo(tmp_path: Path, files: dict[str, str]) -> Path:
+    for name, text in files.items():
+        p = tmp_path / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    return tmp_path
+
+
+def test_secret_files_never_reach_sync(tmp_path):
+    repo = _repo(tmp_path, {".env": "A=1", "key.pem": "x", "local.settings.json": "{}",
+                            "src/app.py": "print(1)\n"})
+    assert list_index_files(repo) == ["src/app.py"]
+    idx = FakeIndex()
+    r = MiniRagRetriever(idx, wait_seconds=5)
+    r.search(repo, "q")
+    assert idx.sync_calls == [["src/app.py"]]
+
+
+def test_file_cap_by_count(tmp_path, monkeypatch, caplog):
+    repo = _repo(tmp_path, {"a.py": "1\n", "b.py": "2\n", "c.py": "3\n"})
+    monkeypatch.setattr(mrr, "MAX_INDEX_FILES", 2)
+    with caplog.at_level(logging.WARNING):
+        assert list_index_files(repo) == ["a.py", "b.py"]
+    assert any(r.levelno == logging.WARNING for r in caplog.records)
+
+
+def test_file_cap_by_bytes(tmp_path, monkeypatch, caplog):
+    repo = _repo(tmp_path, {"a.py": "x" * 10, "b.py": "x" * 10, "c.py": "x" * 10})
+    monkeypatch.setattr(mrr, "MAX_INDEX_BYTES", 25)
+    with caplog.at_level(logging.WARNING):
+        assert list_index_files(repo) == ["a.py", "b.py"]
+    assert any(r.levelno == logging.WARNING for r in caplog.records)
+
+
+def test_read_lines_rejects_escape_and_secrets(tmp_path):
+    repo = _repo(tmp_path / "repo", {".env": "A=1\n", "f.py": "l1\nl2\nl3\nl4\n"})
+    (tmp_path / "x").write_text("outside")
+    rl = make_read_lines(repo)
+    assert rl("../x", 1, 1) is None
+    assert rl("/etc/passwd", 1, 1) is None
+    assert rl(".env", 1, 1) is None
+    assert rl("f.py", 2, 3) == "l2\nl3"
+
+
+def test_read_lines_file_changed_shorter(tmp_path):
+    repo = _repo(tmp_path, {"f.py": "l1\nl2\n"})
+    rl = make_read_lines(repo)
+    assert rl("f.py", 2, 40) == "l2"
+    assert rl("missing.py", 1, 2) is None
+
+
+def test_slow_first_sync_returns_empty_within_budget(tmp_path):
+    repo = _repo(tmp_path, {"src/app.py": "x\n"})
+    gate = threading.Event()
+    idx = FakeIndex(gate=gate)
+    r = MiniRagRetriever(idx, wait_seconds=0.05)
+    t0 = time.monotonic()
+    assert r.search(repo, "q") == []
+    assert time.monotonic() - t0 < 1
+    gate.set()
+    hits = []
+    deadline = time.monotonic() + 10
+    while not hits and time.monotonic() < deadline:
+        hits = r.search(repo, "q")
+        if not hits:
+            r._states[repo.resolve()].thread.join(1)
+    assert hits == [Hit("src/app.py", 1, 5, 0.9)]
+    assert len(idx.sync_calls) == 1
+
+
+def test_resync_slow_uses_existing_index(tmp_path):
+    repo = _repo(tmp_path, {"src/app.py": "x\n"})
+    now = [0.0]
+    idx = FakeIndex()
+    r = MiniRagRetriever(idx, wait_seconds=0.05, sync_interval=60, clock=lambda: now[0])
+    assert r.search(repo, "q")
+    gate = threading.Event()
+    idx.gate = gate
+    idx.started.clear()
+    now[0] = 100
+    # background resync holds the repo lock, search cannot get it within budget
+    assert r.search(repo, "q") == []
+    assert idx.started.wait(10)
+    gate.set()
+    r._states[repo.resolve()].thread.join(10)
+    assert r.search(repo, "q")
+
+
+def test_concurrent_searches_single_sync(tmp_path):
+    repo = _repo(tmp_path, {"src/app.py": "x\n"})
+    gate = threading.Event()
+    idx = FakeIndex(gate=gate)
+    r = MiniRagRetriever(idx, wait_seconds=0.2)
+    results = []
+    ts = [threading.Thread(target=lambda: results.append(r.search(repo, "q"))) for _ in range(2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(10)
+    gate.set()
+    r._states[repo.resolve()].thread.join(10)
+    assert len(idx.sync_calls) == 1
+    assert results == [[], []]
+
+
+def test_throttle(tmp_path):
+    repo = _repo(tmp_path, {"src/app.py": "x\n"})
+    now = [0.0]
+    idx = FakeIndex()
+    r = MiniRagRetriever(idx, wait_seconds=5, sync_interval=60, clock=lambda: now[0])
+    r.search(repo, "q")
+    now[0] = 10
+    r.search(repo, "q")
+    assert len(idx.sync_calls) == 1
+    now[0] = 71
+    r.search(repo, "q")
+    assert len(idx.sync_calls) == 2
+
+
+def test_sync_failure_non_fatal(tmp_path, caplog):
+    repo = _repo(tmp_path, {"src/app.py": "x\n"})
+    now = [0.0]
+    idx = FakeIndex(fail=True)
+    r = MiniRagRetriever(idx, wait_seconds=5, sync_interval=60, clock=lambda: now[0])
+    with caplog.at_level(logging.DEBUG):
+        assert r.search(repo, "q") == []
+        assert r.search(repo, "q") == []
+    assert len(idx.sync_calls) == 1  # throttled after failure
+    text = caplog.text
+    assert "RuntimeError" in text and "secret detail" not in text
+    now[0] = 100
+    r.search(repo, "q")
+    assert len(idx.sync_calls) == 2
+
+
+def test_results_converted_to_hits(tmp_path):
+    repo = _repo(tmp_path, {"src/app.py": "x\n"})
+    idx = FakeIndex()
+    idx.hits = [FakeHit("src/app.py", 3, 9, 0.5), FakeHit("b.py", 1, 2, 0.1)]
+    r = MiniRagRetriever(idx, wait_seconds=5)
+    assert r.search(repo, "find it", k=7) == [Hit("src/app.py", 3, 9, 0.5), Hit("b.py", 1, 2, 0.1)]
+    _, query, k, read_lines = idx.search_calls[0]
+    assert (query, k) == ("find it", 7)
+    assert callable(read_lines)
