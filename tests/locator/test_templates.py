@@ -95,3 +95,26 @@ def test_unterminated_long_line_is_fast(tmp_path: Path):
     start = time.monotonic()
     assert find_name_templates(repo, "orders-func") == []
     assert time.monotonic() - start < 2
+
+
+def test_many_interpolations_are_fast_and_never_match(tmp_path: Path):
+    import time
+
+    mixed = "-".join("${a}" for _ in range(12)) + "-zzz"
+    repo = _repo(
+        tmp_path,
+        {
+            "a.tf": 'x = "' + "${a}" * 200 + 'zzz"\n',
+            "b.tf": 'x = "' + "${a}" * 12 + 'zzz"\n',
+            "c.tf": f'x = "{mixed}"\n',
+            "d.bicep": "x = '" + "${a}" * 200 + "zzz'\n",
+        },
+    )
+    start = time.monotonic()
+    assert find_name_templates(repo, "orders-func-abcdefghijklmnopqrstu") == []
+    assert time.monotonic() - start < 0.5
+
+
+def test_adjacent_interpolations_still_match(tmp_path: Path):
+    repo = _repo(tmp_path, {"a.tf": 'x = "${a}${b}-func"\n'})
+    assert [c.path for c in find_name_templates(repo, "orders-func")] == ["a.tf"]

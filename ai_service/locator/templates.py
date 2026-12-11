@@ -19,6 +19,7 @@ MIN_LITERAL_CHARS = 3
 MIN_VALUE_CHARS = 3
 MAX_DETAIL_CHARS = 100
 MAX_VALUE_EVIDENCE = 5
+MAX_INTERPOLATIONS = 6  # more groups risk regex backtracking blowup
 MAX_LINE_CHARS = 2000  # bound regex work on repo-controlled lines
 
 TEMPLATE_GLOBS = ("*.tf", "*.bicep", "azuredeploy*.json", ".github/workflows/*.yml")
@@ -118,7 +119,17 @@ def _match(template: Template, name: str) -> list[str] | None:
         return None
     if len(_literal(template)) < MIN_LITERAL_CHARS:
         return None
-    pattern = "".join("(.+?)" if i else re.escape(t) for i, t in template)
+    merged: list[tuple[bool, str]] = []
+    for part in template:  # adjacent interpolations collapse into one group
+        if part[0] and merged and merged[-1][0]:
+            continue
+        merged.append(part)
+    if sum(1 for p in merged if p[0]) > MAX_INTERPOLATIONS:
+        return None
+    lowered = name.lower()
+    if any(not i and t.lower() not in lowered for i, t in merged):
+        return None
+    pattern = "".join("(.+?)" if i else re.escape(t) for i, t in merged)
     m = re.fullmatch(pattern, name, re.IGNORECASE)
     return list(m.groups()) if m else None
 
