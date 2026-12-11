@@ -1,6 +1,6 @@
 # Locator: Inferred Search, Semantic Index and /ask — Implementation Plan
 
-**Goal:** When a resource's literal name is not in the repo, still find its files with clearly marked, evidence-backed inference. Add an optional local semantic (embedding) index. Add a free-form `/ask` endpoint for questions about a repo, like Copilot chat.
+**Goal:** When a resource's literal name is not in the repo, still find its files with clearly marked, evidence-backed inference. Add a hook for the owner's existing RAG module (mini rag). Add a free-form `/ask` endpoint for questions about a repo, like Copilot chat.
 
 **Spec:** none written. The source is the conversation with the project owner on 2026-12-11, which approved three features:
 1. Name-piece and IaC-variable matching first, then a bounded LLM search, with results returned as `reason: "inferred"`.
@@ -12,7 +12,7 @@
 ## Global Constraints
 
 - Python 3.11+, uv. Run tests with `uv run pytest -q`. All existing tests must still pass unless a task explicitly says a test's expectation changes.
-- Tests never use the network or a real model. LLMs are `FakeListChatModel` or the `RecordingLLM`/`_llm` helpers in `tests/locator/test_agent.py`. Embeddings use a deterministic fake embedder (Task 3).
+- Tests never use the network or a real model. LLMs are `FakeListChatModel` or the `RecordingLLM`/`_llm` helpers in `tests/locator/test_agent.py`. Retrievers are stubs.
 - Safety rules are unchanged and apply to every new code path. Nothing may read, search, index or send to an LLM a file that `safety.is_readable` rejects. Model-supplied paths always go through `agent._resolve` (no absolute paths, no `..`, no symlinks).
 - "Never return guessed files": every returned file must carry evidence. Inferred files must be visibly marked with `reason == "inferred"` on the result and an evidence `kind` of `name_template` or `agent_inferred`.
 - Agent protocol stays plain-text JSON, one object per reply (no native tool calling).
@@ -66,7 +66,7 @@
 **Part B, LLM inferred search (when Task 1 also found nothing):**
 - New parameter `locate(..., allow_inferred: bool = False)`. The library default is `False`, so existing behavior and tests are unchanged.
 - When there is no literal name hit, no template hit, and `allow_inferred` is True, route to a new `search_node` instead of END:
-  - Seed list: readable files matching IaC globs + category globs + variable/parameter globs from Task 1. If a `semantic_seeds` callable is given (Task 4 wires it), its results are appended. Cap the list at `PROMPT_CANDIDATES` (40), paths only, no file contents.
+  - Seed list: readable files matching IaC globs + category globs + variable/parameter globs from Task 1. Leave a clear seam where Task 4 appends retriever hits; Task 2 adds no retriever parameter. Cap the list at `PROMPT_CANDIDATES` (40), paths only, no file contents.
   - System prompt `SEARCH_PROTOCOL`: same tools and JSON format as `PROTOCOL`. The task text says the literal name was not found, and the model must find files that define or deploy the resource. Each kept file needs a `reason` that quotes how the name is built or referenced (for example a template plus a variable value). The model may keep only files it has read with `read_file`. If it cannot justify any file, it must reply `{"final": []}`.
   - Step cap `SEARCH_MAX_STEPS = 15`. Same provider-error handling as Part A.
   - Keep a file only if it is in the agent's `reads` list (read in this run) and its reason is non-empty. Each kept file gets `Evidence(kind="agent_inferred", detail=<reason>)` and score `AGENT_SCORE`.
@@ -91,7 +91,7 @@ The owner already has a RAG module ("mini rag") that will be added to this repo 
 
 ---
 
-## Task 4: Wire semantic seeds + `/ask` endpoint
+## Task 4: Retriever hook + `/ask` endpoint
 
 **Files:** create `ai_service/locator/retriever.py`, `ai_service/locator/ask.py`, `tests/locator/test_ask.py`, `scripts/ask.py`; modify `ai_service/locator/agent.py` (accept `retriever`), `ai_service/locator/api.py`, `ai_service/main.py` (retriever on app state), `tests/locator/test_api.py`.
 
