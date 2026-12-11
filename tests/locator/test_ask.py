@@ -150,3 +150,12 @@ def test_provider_error_appends_ask_correction():
     result = ask(REPO, "q", llm)
     assert llm.received[0][-1] == ASK_CORRECTION
     assert result.steps == 2
+
+
+def test_dot_slash_cited_path_kept_and_bool_lines_dropped():
+    llm = _llm(
+        _read("function_app.py"),
+        {"answer": "ok", "sources": [{"path": "./function_app.py", "start": True, "end": 3}]},
+    )
+    result = ask(REPO, "q", llm)
+    assert [(s.path, s.start, s.end) for s in result.sources] == [("function_app.py", None, 3)]

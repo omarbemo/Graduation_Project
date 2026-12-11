@@ -635,3 +635,26 @@ def test_raising_retriever_is_non_fatal(caplog):
 
     assert result.reason == "no_anchor"
     assert "secret-detail" not in caplog.text
+
+
+def test_search_retriever_hits_survive_seed_cap(tmp_path: Path):
+    from ai_service.locator.retriever import Hit
+
+    for i in range(60):
+        (tmp_path / "infra").mkdir(exist_ok=True)
+        (tmp_path / "infra" / f"m{i:02d}.tf").write_text("# x\n")
+    (tmp_path / "helpers.py").write_text("x = 1\n")
+    llm = _llm(_final())
+    locate(
+        _absent_resource(), tmp_path, NullGraph(), llm, INTENT, allow_inferred=True,
+        retriever=StubRetriever([Hit("helpers.py")]),
+    )
+    prompt = llm.received[0][1]
+    assert "- helpers.py" in prompt
+    tf = [line for line in prompt.splitlines() if line.endswith(".tf")]
+    assert tf == sorted(tf) and len(tf) < 60
+
+
+def test_malformed_retriever_hits_are_non_fatal():
+    result = _search(_llm(_final()), retriever=StubRetriever([{"path": "a.py"}, 5]))
+    assert result.reason == "no_anchor"

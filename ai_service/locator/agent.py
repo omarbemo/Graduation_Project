@@ -352,13 +352,18 @@ def _seed_paths(
 ) -> list[str]:
     """Readable files the search agent starts from (paths only, capped)."""
     seeds: list[str] = []
-    for glob in [*anchors.file_globs, *VALUE_GLOBS]:
-        for path in _files_matching(_rg(), repo, glob):
-            if path not in seeds and is_readable(repo / path):
-                seeds.append(path)
-    for hit in filter_hits(repo, hits or []):
-        if hit.path not in seeds:
+    seen: set[str] = set()
+    for hit in filter_hits(repo, hits or []):  # retriever hits first so the cap keeps them
+        if hit.path not in seen:
+            seen.add(hit.path)
             seeds.append(hit.path)
+    rg = _rg()
+    globbed: set[str] = set()
+    for glob in [*anchors.file_globs, *VALUE_GLOBS]:
+        for path in _files_matching(rg, repo, glob):
+            if path not in seen and is_readable(repo / path):
+                globbed.add(path)
+    seeds.extend(sorted(globbed))
     return seeds[:PROMPT_CANDIDATES]
 
 
@@ -449,7 +454,9 @@ def locate(
         hits: list[Hit] = []
         if retriever:
             try:
-                hits = retriever.search(repo, f"{name} {resource.type} {resource.category}")
+                hits = filter_hits(
+                    repo, retriever.search(repo, f"{name} {resource.type} {resource.category}")
+                )
             except Exception as exc:  # noqa: BLE001 - retriever failures are non-fatal
                 log.warning("retriever failed: %s", type(exc).__name__)
         messages: list[BaseMessage] = [

@@ -9,6 +9,8 @@ from pydantic import BaseModel
 
 from ai_service.locator.agent import (
     MAX_LLM_ERRORS,
+    ToolError,
+    _resolve,
     _list_dir,
     _parse,
     _run_tool,
@@ -64,14 +66,23 @@ def _search(repo: Path, retriever: Retriever, args: object) -> str:
     return "\n".join(lines) or "no matches"
 
 
-def _sources(value: object, reads: list[str]) -> list[AskSource]:
+def _sources(repo: Path, value: object, reads: list[str]) -> list[AskSource]:
     """Keep only well-formed sources for files read in this run."""
     out: list[AskSource] = []
     for item in value if isinstance(value, list) else []:
-        if not isinstance(item, dict) or item.get("path") not in reads:
+        if not isinstance(item, dict):
             continue
-        pos = {k: item.get(k) if isinstance(item.get(k), int) else None for k in ("start", "end")}
-        out.append(AskSource(path=item["path"], **pos))
+        try:
+            _, path = _resolve(repo, item.get("path"))
+        except ToolError:
+            continue
+        if path not in reads:
+            continue
+        pos = {
+            k: item[k] if isinstance(item.get(k), int) and not isinstance(item.get(k), bool) else None
+            for k in ("start", "end")
+        }
+        out.append(AskSource(path=path, **pos))
     return out[:MAX_SOURCES]
 
 
@@ -101,7 +112,7 @@ def ask(
             messages.append(HumanMessage(ASK_CORRECTION))
         elif "answer" in parsed:
             answer = str(parsed["answer"]).strip()[:MAX_ANSWER_CHARS]
-            return AskResult(answer=answer, sources=_sources(parsed.get("sources"), reads), steps=steps)
+            return AskResult(answer=answer, sources=_sources(repo, parsed.get("sources"), reads), steps=steps)
         elif parsed.get("tool") == "search" and retriever is not None:
             messages.append(HumanMessage(_search(repo, retriever, parsed.get("args"))))
         else:
@@ -109,5 +120,5 @@ def ask(
                 HumanMessage(_run_tool(repo, parsed.get("tool"), parsed.get("args"), reads))
             )
     return AskResult(
-        answer=FALLBACK_ANSWER, sources=_sources([{"path": p} for p in reads], reads), steps=steps
+        answer=FALLBACK_ANSWER, sources=_sources(repo, [{"path": p} for p in reads], reads), steps=steps
     )
