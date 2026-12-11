@@ -3,6 +3,7 @@ from mini_rag.models.db_schemas.data_chunk import DataChunk
 from mini_rag.models.db_schemas.project import Project
 from mini_rag.stores.llm.LLMEnums import DocumentTypeEnum
 from mini_rag.stores.sparse.providers import Bm25Provider
+from mini_rag.repo_index.hybrid import hybrid_rank, rrf_fuse
 from typing import List
 import json
 import uuid
@@ -42,13 +43,8 @@ class NLPController(BaseController):
 
     @staticmethod
     def rrf_fuse(rankings: List[list], k: int = 60) -> List[tuple]:
-        """Reciprocal rank fusion; ties keep the order in which ids were first seen."""
-        scores: dict = {}
-        for ranking in rankings:
-            for rank, item in enumerate(ranking, start=1):
-                scores[item] = scores.get(item, 0.0) + 1.0 / (k + rank)
-        return sorted(scores.items(), key=lambda kv: -kv[1])
-
+        """Reciprocal rank fusion (see repo_index.hybrid)."""
+        return rrf_fuse(rankings, k)
 
     def create_collection_name(self, project_id: str):
         return f"collection_{project_id}".strip()
@@ -122,30 +118,19 @@ class NLPController(BaseController):
         if not vector or len(vector) == 0:
             return False
 
-        # step3: dense + keyword lists, fused
-        lists = self.vectordb_client.search_lists(
-            collection_name=collection_name,
-            vector=vector,
-            sparse_vector=self.sparse_encoder.encode_query(text),
-            limit=max(pool, limit),
+        # step3: dense + keyword lists, fused, then reranked
+        results = hybrid_rank(
+            self.vectordb_client,
+            collection_name,
+            vector,
+            self.sparse_encoder.encode_query(text),
+            limit=limit,
+            pool=pool,
+            query=text,
+            reranker=self.reranker if rerank else None,
         )
-        docs = {d.id: d for ranked in lists for d in ranked}
-        results = [
-            docs[i].model_copy(update={"score": score})
-            for i, score in self.rrf_fuse([[d.id for d in ranked] for ranked in lists])
-        ]
 
-        # step4: cross-encoder rerank of the head
-        if rerank and self.reranker is not None and results:
-            head = results[:pool]
-            scores = self.reranker.score(text, [d.text for d in head])
-            head = [
-                d.model_copy(update={"score": s})
-                for d, s in sorted(zip(head, scores), key=lambda ds: -ds[1])
-            ]
-            results = head + results[pool:]
-
-        return results[:limit] or False
+        return results or False
     
     def answer_rag_question(self, project: Project, query: str, limit: int = 10):
         

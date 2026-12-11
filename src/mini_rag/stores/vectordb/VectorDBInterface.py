@@ -44,7 +44,12 @@ class VectorDBInterface(ABC):
     def insert_many(self, collection_name: str, texts: list, 
                           vectors: list, metadata: list = None, 
                           record_ids: list = None, batch_size: int = 50,
-                          sparse_vectors: list = None):
+                          sparse_vectors: list = None, store_text: bool = True):
+        pass
+
+    @abstractmethod
+    def delete_by_payload(self, collection_name: str, key: str, values: list) -> None:
+        """Delete points whose payload `key` is in `values`."""
         pass
 
     @abstractmethod

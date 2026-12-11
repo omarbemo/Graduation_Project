@@ -102,7 +102,7 @@ class QdrantDBProvider(VectorDBInterface):
     def insert_many(self, collection_name: str, texts: list,
                     vectors: list, metadata: list = None,
                     record_ids: list = None, batch_size: int = 32,
-                    sparse_vectors: list = None):
+                    sparse_vectors: list = None, store_text: bool = True):
 
         if metadata is None:
             metadata = [None] * len(texts)
@@ -120,7 +120,10 @@ class QdrantDBProvider(VectorDBInterface):
             models.PointStruct(
                 id=record_ids[i],
                 vector=vectors[i],
-                payload={"text": texts[i], "metadata": metadata[i]},
+                payload=(
+                    {"text": texts[i], "metadata": metadata[i]}
+                    if store_text else {"metadata": metadata[i]}
+                ),
             )
             for i in range(len(texts))
         ]
@@ -170,11 +173,23 @@ class QdrantDBProvider(VectorDBInterface):
         )
         return [[self._to_document(p) for p in r.points] for r in responses]
 
+    def delete_by_payload(self, collection_name: str, key: str, values: list) -> None:
+        """Delete every point whose payload `key` matches one of `values`."""
+        if not values or not self.is_collection_existed(collection_name):
+            return
+        self.client.delete(
+            collection_name=collection_name,
+            points_selector=models.FilterSelector(filter=models.Filter(must=[
+                models.FieldCondition(key=key, match=models.MatchAny(any=list(values)))
+            ])),
+            wait=True,
+        )
+
     @staticmethod
     def _to_document(point) -> RetrievedDocument:
         return RetrievedDocument(
             id=str(point.id),
             score=point.score,
-            text=point.payload["text"],
+            text=point.payload.get("text", ""),
             metadata=point.payload.get("metadata"),
         )
