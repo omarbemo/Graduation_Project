@@ -184,3 +184,41 @@ def test_review_path_outside_root_rejected(monkeypatch):
     resp = _client(monkeypatch).post("/review", json={"repo_path": "/etc", "intent": "x"})
 
     assert resp.status_code == 400
+
+
+class _CountingLLM(FakeListChatModel):
+    calls: int = 0
+
+    def _call(self, *args, **kwargs):
+        self.calls += 1
+        return super()._call(*args, **kwargs)
+
+
+def _absent_body() -> dict:
+    resource = _resource()
+    resource.update(name="zz-nonexistent", resourceGroup="zz-rg", tags={})
+    return _locate_body(resource=resource)
+
+
+def _counting_client(monkeypatch, llm) -> TestClient:
+    monkeypatch.setenv("LOCATOR_REPO_ROOT", str(FIXTURES))
+    return TestClient(create_app(llm=llm))
+
+
+def test_locate_runs_inferred_search_by_default(monkeypatch):
+    llm = _CountingLLM(responses=['{"final": []}'])
+    resp = _counting_client(monkeypatch, llm).post("/locate", json=_absent_body())
+
+    assert resp.status_code == 200
+    assert resp.json()["reason"] == "no_anchor"
+    assert llm.calls == 1
+
+
+def test_locate_allow_inferred_false_makes_no_llm_call(monkeypatch):
+    llm = _CountingLLM(responses=['{"final": []}'])
+    body = {**_absent_body(), "allow_inferred": False}
+    resp = _counting_client(monkeypatch, llm).post("/locate", json=body)
+
+    assert resp.status_code == 200
+    assert resp.json()["reason"] == "no_anchor"
+    assert llm.calls == 0

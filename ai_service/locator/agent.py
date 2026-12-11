@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any, TypedDict
@@ -14,8 +15,17 @@ from ai_service.locator.anchors import IAC_GLOBS, Anchors, derive_anchors
 from ai_service.locator.graph import RepoGraph
 from ai_service.locator.models import Evidence, FileCandidate, LocatorResult, ResourceContext
 from ai_service.locator.safety import is_readable
-from ai_service.locator.search import EXCLUDED_DIRS, _clean, _rg, _run, anchor_search
-from ai_service.locator.templates import find_name_templates
+from ai_service.locator.search import (
+    EXCLUDED_DIRS,
+    _clean,
+    _files_matching,
+    _rg,
+    _run,
+    anchor_search,
+)
+from ai_service.locator.templates import VALUE_GLOBS, find_name_templates
+
+log = logging.getLogger(__name__)
 
 MAX_READ_LINES = 200
 MAX_GREP_MATCHES = 50
@@ -27,6 +37,8 @@ AGENT_SCORE = 1.0
 PROMPT_CANDIDATES = 40
 MAX_RESULT_FILES = 50
 MAX_REASON_CHARS = 200
+MAX_LLM_ERRORS = 3
+SEARCH_MAX_STEPS = 15
 
 PROTOCOL = """You locate the source files that implement an Azure resource. You are read-only.
 Reply with exactly ONE JSON object per turn and nothing else:
@@ -35,6 +47,14 @@ Reply with exactly ONE JSON object per turn and nothing else:
   {"tool": "list_dir", "args": {"path": "<repo-relative dir, '.' for root>"}}
   {"final": [{"path": "<repo-relative>", "reason": "<one line>"}]}
 read_file returns at most 200 lines. Only keep files you saw in the candidates or read."""
+
+SEARCH_PROTOCOL = PROTOCOL.split("read_file returns")[0] + """read_file returns at most 200 lines.
+The resource's literal name was NOT found in the repository. Find the files that define or
+deploy this resource anyway (the name is probably built from a template, variables or
+parameters). Start from the listed files; use grep and list_dir to look further.
+Every file you keep needs a "reason" that quotes how the name is built or referenced
+(for example a name template plus the variable value). You may keep only files you have
+read with read_file. If you cannot justify any file, reply {"final": []}."""
 
 CORRECTION = (
     'Your reply was not a valid JSON object. Reply with exactly one JSON object: '
@@ -183,6 +203,51 @@ def _valid_final(value: Any) -> list[dict]:
     ]
 
 
+def invoke_guarded(llm: BaseChatModel, messages: list[BaseMessage], errors: int) -> tuple[Any, int]:
+    """Call the model; a provider failure never propagates.
+
+    Returns (reply, consecutive_errors). reply is None on failure, in which case
+    CORRECTION is appended to messages. Only the exception type is logged.
+    """
+    try:
+        reply = llm.invoke(messages)
+    except Exception as exc:  # noqa: BLE001 - any provider failure is non-fatal
+        log.warning("LLM call failed: %s", type(exc).__name__)
+        messages.append(HumanMessage(CORRECTION))
+        return None, errors + 1
+    return reply, 0
+
+
+def _agent_loop(
+    llm: BaseChatModel,
+    messages: list[BaseMessage],
+    repo: Path,
+    max_steps: int,
+    reads: list[str],
+) -> tuple[list[dict] | None, bool]:
+    """Run the JSON tool loop. Returns (kept, hit_step_cap); kept None on cap or errors."""
+    steps = errors = 0
+    while steps < max_steps:
+        reply, errors = invoke_guarded(llm, messages, errors)
+        steps += 1
+        if reply is None:
+            if errors >= MAX_LLM_ERRORS:
+                return None, False
+            continue
+        text = str(reply.content)
+        messages.append(AIMessage(text))
+        parsed = _parse(text)
+        if parsed is not None and "final" in parsed:
+            return _valid_final(parsed["final"]), False
+        if parsed is None:
+            messages.append(HumanMessage(CORRECTION))
+        else:
+            messages.append(
+                HumanMessage(_run_tool(repo, parsed.get("tool"), parsed.get("args"), reads))
+            )
+    return None, True
+
+
 # ---------------------------------------------------------------- ranking
 
 
@@ -279,6 +344,26 @@ def _prompt(resource: ResourceContext, intent: str, candidates: list[FileCandida
     )
 
 
+def _seed_paths(repo: Path, anchors: Anchors) -> list[str]:
+    """Readable files the search agent starts from (paths only, capped)."""
+    seeds: list[str] = []
+    for glob in [*anchors.file_globs, *VALUE_GLOBS]:
+        for path in _files_matching(_rg(), repo, glob):
+            if path not in seeds and is_readable(repo / path):
+                seeds.append(path)
+    # Seam: a later task appends retriever hits to `seeds` here.
+    return seeds[:PROMPT_CANDIDATES]
+
+
+def _search_prompt(resource: ResourceContext, intent: str, seeds: list[str]) -> str:
+    return (
+        f"Change intent: {intent}\n"
+        f"Resource: name={resource.name} type={resource.type} category={resource.category}\n"
+        "The literal name was not found. Files to start from (paths only):\n"
+        + "\n".join(f"- {p}" for p in seeds)
+    )
+
+
 # ---------------------------------------------------------------- graph
 
 
@@ -289,6 +374,7 @@ def locate(
     llm: BaseChatModel,
     change_intent: str,
     max_steps: int = 25,
+    allow_inferred: bool = False,
 ) -> LocatorResult:
     repo = Path(repo)
 
@@ -344,21 +430,32 @@ def locate(
             SystemMessage(PROTOCOL),
             HumanMessage(_prompt(resource, change_intent, state["candidates"])),
         ]
-        steps = 0
-        while steps < max_steps:
-            reply = str(llm.invoke(messages).content)
-            messages.append(AIMessage(reply))
-            parsed = _parse(reply)
-            if parsed is not None and "final" in parsed:
-                return {"kept": _valid_final(parsed["final"]), "reads": reads}
-            steps += 1
-            if parsed is None:
-                messages.append(HumanMessage(CORRECTION))
-            else:
-                messages.append(
-                    HumanMessage(_run_tool(repo, parsed.get("tool"), parsed.get("args"), reads))
-                )
-        return {"kept": None, "reads": reads, "reason": "step_cap"}
+        kept, capped = _agent_loop(llm, messages, repo, max_steps, reads)
+        out: State = {"kept": kept, "reads": reads}
+        if capped:
+            out["reason"] = "step_cap"
+        return out
+
+    def search_node(state: State) -> State:
+        reads: list[str] = []
+        messages: list[BaseMessage] = [
+            SystemMessage(SEARCH_PROTOCOL),
+            HumanMessage(_search_prompt(resource, change_intent, _seed_paths(repo, state["anchors"]))),
+        ]
+        kept, _ = _agent_loop(llm, messages, repo, SEARCH_MAX_STEPS, reads)
+        found: dict[str, FileCandidate] = {}
+        for item in kept or []:
+            try:
+                _, path = _resolve(repo, item["path"])
+            except ToolError:
+                continue
+            if path not in reads or not item["reason"] or path in found:
+                continue
+            ev = Evidence(kind="agent_inferred", detail=item["reason"])
+            found[path] = FileCandidate(path=path, score=AGENT_SCORE, evidence=[ev])
+        if not found:
+            return {"candidates": [], "reason": "no_anchor"}
+        return {"candidates": _top(list(found.values())), "reason": "inferred"}
 
     def finalize_node(state: State) -> State:
         candidates = state["candidates"]
@@ -385,11 +482,17 @@ def locate(
     builder.add_node("anchors", anchors_node)
     builder.add_node("expand", expand_node)
     builder.add_node("agent", agent_node)
+    builder.add_node("search", search_node)
     builder.add_node("finalize", finalize_node)
     builder.set_entry_point("anchors")
-    builder.add_conditional_edges(
-        "anchors", lambda s: END if s["reason"] == "no_anchor" else "expand"
-    )
+
+    def after_anchors(s: State) -> str:
+        if s["reason"] != "no_anchor":
+            return "expand"
+        return "search" if allow_inferred and name else END
+
+    builder.add_conditional_edges("anchors", after_anchors)
+    builder.add_edge("search", END)
     builder.add_edge("expand", "agent")
     builder.add_edge("agent", "finalize")
     builder.add_edge("finalize", END)

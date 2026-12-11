@@ -495,3 +495,97 @@ def test_inferred_step_cap_returns_step_cap():
 
     assert result.reason == "step_cap"
     assert "infra/main.tf" in [f.path for f in result.files]
+
+
+# ------------------------------------------------ provider errors / inferred search
+
+
+class RaisingLLM(FakeListChatModel):
+    calls: int = 0
+
+    def _call(self, *args, **kwargs):
+        self.calls += 1
+        raise RuntimeError("provider says secret-detail")
+
+
+def test_llm_errors_fall_back_to_candidates(caplog):
+    llm = RaisingLLM(responses=["unused"])
+
+    result = locate(_func_resource(), REPO, NullGraph(), llm, INTENT)
+
+    assert result.reason == "ok"
+    assert result.files
+    assert llm.calls <= 3
+    assert "secret-detail" not in caplog.text
+
+
+def _search(llm, **kw):
+    return locate(
+        _absent_resource(), REPO, NullGraph(), llm, INTENT, allow_inferred=True, **kw
+    )
+
+
+def test_search_keeps_read_file_with_reason():
+    llm = _llm(
+        {"tool": "read_file", "args": {"path": "host.json"}},
+        {"final": [{"path": "host.json", "reason": "name built from prefix var"}]},
+    )
+
+    result = _search(llm)
+
+    assert result.reason == "inferred"
+    assert [f.path for f in result.files] == ["host.json"]
+    ev = result.files[0].evidence
+    assert [(e.kind, e.detail) for e in ev] == [("agent_inferred", "name built from prefix var")]
+
+
+def test_search_drops_unread_file():
+    result = _search(_llm(_final("host.json")))
+    assert result.reason == "no_anchor"
+    assert result.files == []
+
+
+def test_search_drops_empty_reason():
+    llm = _llm(
+        {"tool": "read_file", "args": {"path": "host.json"}},
+        {"final": [{"path": "host.json", "reason": "  "}]},
+    )
+    result = _search(llm)
+    assert result.reason == "no_anchor"
+    assert result.files == []
+
+
+def test_search_empty_final_is_no_anchor():
+    result = _search(_llm({"final": []}))
+    assert result.reason == "no_anchor"
+    assert result.files == []
+
+
+def test_search_step_cap_is_no_anchor():
+    llm = _llm({"tool": "list_dir", "args": {"path": "."}})
+    result = _search(llm)
+    assert result.reason == "no_anchor"
+    assert result.files == []
+    assert len(llm.received) == 15
+
+
+def test_search_provider_errors_are_no_anchor():
+    llm = RaisingLLM(responses=["unused"])
+    result = _search(llm)
+    assert result.reason == "no_anchor"
+    assert llm.calls == 3
+
+
+def test_inferred_disabled_by_default_makes_no_llm_call():
+    result = locate(_absent_resource(), REPO, NullGraph(), ExplodingLLM(responses=["x"]), INTENT)
+    assert result.reason == "no_anchor"
+
+
+def test_search_prompt_has_paths_only_and_no_secrets():
+    llm = _llm({"final": []})
+    _search(llm)
+    text = _all_text(llm)
+    assert "host.json" in text
+    assert "fake-not-a-real-connection-string" not in text
+    assert ".env" not in text.replace("Change intent", "")
+    assert '"version"' not in text  # host.json content

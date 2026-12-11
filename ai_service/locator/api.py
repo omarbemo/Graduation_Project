@@ -19,6 +19,7 @@ class LocateRequest(BaseModel):
     resource: dict
     repo_path: str
     change_intent: str
+    allow_inferred: bool = True
 
 
 class ReviewRequest(BaseModel):
@@ -72,7 +73,9 @@ def locate_endpoint(body: LocateRequest, llm: BaseChatModel = Depends(get_llm)) 
     if not graph.available():
         graph = NullGraph()
     try:
-        return locate(resource, repo, graph, llm, body.change_intent)
+        return locate(
+            resource, repo, graph, llm, body.change_intent, allow_inferred=body.allow_inferred
+        )
     except RuntimeError:
         log.exception("locate failed for resource %s", resource.id)
         raise HTTPException(

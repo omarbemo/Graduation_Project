@@ -30,7 +30,7 @@ class ResourceContext(BaseModel):
 
 
 class Evidence(BaseModel):
-    kind: Literal["anchor_match", "graph_edge", "agent_read", "name_template"]
+    kind: Literal["anchor_match", "graph_edge", "agent_read", "name_template", "agent_inferred"]
     detail: str
     line: int | None = None
 
