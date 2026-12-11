@@ -261,14 +261,19 @@ def locate(
 ) -> LocatorResult:
     repo = Path(repo)
 
+    name = resource.name
+
     def anchors_node(state: State) -> State:
         anchors = derive_anchors(resource)
         candidates = anchor_search(repo, anchors)
+        # Review Focus 1: glob/RG/tag hits alone are guesses. Without at least one
+        # resource-name hit (term or path segment) return no_anchor, no LLM calls.
+        anchored = bool(name) and any(_is_name_hit(c, name) for c in candidates)
         return {
             "anchors": anchors,
-            "candidates": candidates,
+            "candidates": candidates if anchored else [],
             "graph_used": False,
-            "reason": "ok" if candidates else "no_anchor",
+            "reason": "ok" if anchored else "no_anchor",
         }
 
     def expand_node(state: State) -> State:
@@ -286,7 +291,6 @@ def locate(
                         score=(old.score if old else 0.0) + GRAPH_SCORE,
                         evidence=(old.evidence if old else []) + [edge],
                     )
-        name = state["anchors"].terms[0]
         ranked = _sorted(_apply_proximity(list(by_path.values()), name))
         return {"candidates": ranked, "graph_used": used}
 

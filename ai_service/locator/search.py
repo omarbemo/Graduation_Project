@@ -69,8 +69,8 @@ def _term_hits(rg: str, repo: Path, term: str) -> dict[str, list[Evidence]]:
 def anchor_search(repo: Path, anchors: Anchors) -> list[FileCandidate]:
     """Ripgrep the repo for anchor terms and globs; return scored candidates.
 
-    The first term is taken to be the resource name (see derive_anchors); IaC
-    files in which it hits get an extra bonus.
+    IaC files in which the resource name (``anchors.name``) hits get an extra
+    bonus. Without a name there is no bonus.
     """
     rg = _rg()
     scores: dict[str, float] = {}
@@ -84,10 +84,12 @@ def anchor_search(repo: Path, anchors: Anchors) -> list[FileCandidate]:
     for glob in IAC_GLOBS:
         iac_files.update(_files_matching(rg, repo, glob))
 
-    for index, term in enumerate(anchors.terms):
+    for term in anchors.terms:
+        if not term:
+            continue
         for path, items in _term_hits(rg, repo, term).items():
             add(path, TERM_SCORE, items)
-            if index == 0 and path in iac_files:
+            if anchors.name and term == anchors.name and path in iac_files:
                 scores[path] += IAC_NAME_BONUS
 
     for glob in anchors.file_globs:

@@ -71,6 +71,52 @@ def test_no_anchor_short_circuits(tmp_path: Path):
     assert result.graph_used is False
 
 
+def _absent_resource(name: str = "zz-nonexistent") -> ResourceContext:
+    resource = _func_resource(name)
+    return resource.model_copy(update={"resource_group": "zz-rg", "tags": {}})
+
+
+def test_no_anchor_when_name_absent_despite_glob_hits():
+    """Globs (host.json, deploy.yml, ...) hit but the name appears nowhere."""
+    llm = ExplodingLLM(responses=["unused"])
+
+    result = locate(_absent_resource(), REPO, NullGraph(), llm, INTENT)
+
+    assert result.reason == "no_anchor"
+    assert result.files == []
+
+
+def test_no_anchor_when_only_resource_group_hits(tmp_path: Path):
+    (tmp_path / "host.json").write_text('{"rg": "zz-rg"}\n')
+    llm = ExplodingLLM(responses=["unused"])
+
+    result = locate(_absent_resource(), tmp_path, NullGraph(), llm, INTENT)
+
+    assert result.reason == "no_anchor"
+    assert result.files == []
+
+
+def test_empty_name_is_no_anchor(tmp_path: Path):
+    (tmp_path / "host.json").write_text('{"rg": "zz-rg"}\n')
+    llm = ExplodingLLM(responses=["unused"])
+
+    result = locate(_absent_resource(""), tmp_path, NullGraph(), llm, INTENT)
+
+    assert result.reason == "no_anchor"
+    assert result.files == []
+
+
+def test_name_as_path_segment_counts_as_anchor(tmp_path: Path):
+    (tmp_path / "zz-nonexistent").mkdir()
+    (tmp_path / "zz-nonexistent" / "host.json").write_text("{}\n")
+    llm = _llm({"final": []})
+
+    result = locate(_absent_resource(), tmp_path, NullGraph(), llm, INTENT)
+
+    assert result.reason == "ok"
+    assert [f.path for f in result.files] == ["zz-nonexistent/host.json"]
+
+
 def test_hallucinated_path_dropped():
     llm = _llm(_final("src/ghost.py", "host.json"))
 

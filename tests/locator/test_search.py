@@ -43,6 +43,23 @@ def test_scoring_iac_bonus_and_order():
     assert scores == sorted(scores)
 
 
+def test_iac_bonus_uses_explicit_name_not_first_term():
+    wf = ".github/workflows/deploy.yml"
+    by_name = {
+        c.path: c
+        for c in anchor_search(
+            REPO, Anchors(name="orders-func", terms=["ubuntu-latest", "orders-func"], file_globs=[])
+        )
+    }
+    # name hit (1.0) + IaC bonus (1.0) + 'ubuntu-latest' term hit (1.0); no bonus for the first term
+    assert by_name[wf].score == 3.0
+    no_name = {
+        c.path: c
+        for c in anchor_search(REPO, Anchors(terms=["orders-func"], file_globs=[]))
+    }
+    assert no_name[wf].score == 1.0
+
+
 def test_no_anchor_empty():
     anchors = Anchors(terms=["zz-nonexistent"], file_globs=[])
 

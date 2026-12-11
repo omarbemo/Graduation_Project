@@ -42,6 +42,31 @@ def test_locate_ok(monkeypatch):
     assert resp.json()["files"]
 
 
+def test_locate_name_absent_is_no_anchor(monkeypatch):
+    resource = _resource()
+    resource.update(name="zz-nonexistent", resourceGroup="zz-rg", tags={})
+
+    resp = _client(monkeypatch, replies=("not json",)).post(
+        "/locate", json=_locate_body(resource=resource)
+    )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["reason"] == "no_anchor"
+    assert body["files"] == []
+
+
+def test_locate_empty_name_is_no_anchor(monkeypatch):
+    resource = _resource()
+    resource.update(name="", tags={})
+
+    resp = _client(monkeypatch).post("/locate", json=_locate_body(resource=resource))
+
+    assert resp.status_code == 200
+    assert resp.json()["reason"] == "no_anchor"
+    assert resp.json()["files"] == []
+
+
 def test_path_outside_root_rejected(monkeypatch):
     resp = _client(monkeypatch).post("/locate", json=_locate_body("/etc"))
 

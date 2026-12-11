@@ -14,6 +14,8 @@ CATEGORY_GLOBS: dict[str, list[str]] = {
 class Anchors(BaseModel):
     terms: list[str]
     file_globs: list[str]
+    # The resource name, stated explicitly (never inferred from term order).
+    name: str = ""
 
 
 def _dedupe(items: list[str]) -> list[str]:
@@ -32,4 +34,4 @@ def derive_anchors(r: ResourceContext) -> Anchors:
         + [value for value in r.tags.values() if len(value) > 3]
     )
     globs = _dedupe(CATEGORY_GLOBS.get(r.category, []) + IAC_GLOBS)
-    return Anchors(terms=terms, file_globs=globs)
+    return Anchors(terms=terms, file_globs=globs, name=r.name)
