@@ -222,3 +222,41 @@ def test_locate_allow_inferred_false_makes_no_llm_call(monkeypatch):
     assert resp.status_code == 200
     assert resp.json()["reason"] == "no_anchor"
     assert llm.calls == 0
+
+
+def _ask_body(repo: Path | str = REPO, question: str = "what does this do?") -> dict:
+    return {"repo_path": str(repo), "question": question}
+
+
+def test_ask_ok(monkeypatch):
+    replies = ['{"tool": "read_file", "args": {"path": "host.json"}}',
+               '{"answer": "config", "sources": [{"path": "host.json"}]}']
+    resp = _client(monkeypatch, replies=replies).post("/ask", json=_ask_body())
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["answer"] == "config"
+    assert body["sources"] == [{"path": "host.json", "start": None, "end": None}]
+    assert body["steps"] == 2
+
+
+def test_ask_llm_not_configured_503(monkeypatch):
+    monkeypatch.setenv("LOCATOR_REPO_ROOT", str(FIXTURES))
+    resp = TestClient(create_app()).post("/ask", json=_ask_body())
+    assert resp.status_code == 503
+
+
+def test_ask_repo_outside_root_400(monkeypatch, tmp_path):
+    resp = _client(monkeypatch).post("/ask", json=_ask_body(repo=tmp_path))
+    assert resp.status_code == 400
+
+
+@pytest.mark.parametrize("question", ["", "x" * 2001])
+def test_ask_bad_question_422(monkeypatch, question):
+    resp = _client(monkeypatch).post("/ask", json=_ask_body(question=question))
+    assert resp.status_code == 422
+
+
+def test_create_app_stores_retriever(monkeypatch):
+    sentinel = object()
+    assert create_app(retriever=sentinel).state.retriever is sentinel
+    assert create_app().state.retriever is None

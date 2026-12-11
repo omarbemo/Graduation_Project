@@ -4,9 +4,10 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from langchain_core.language_models import BaseChatModel
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from ai_service.locator.agent import locate
+from ai_service.locator.ask import AskResult, ask
 from ai_service.locator.graph import NullGraph, RepowiseGraph
 from ai_service.locator.models import LocatorResult, ResourceContext
 from ai_service.locator.review import CritiqueDisabledError, review_diff
@@ -20,6 +21,11 @@ class LocateRequest(BaseModel):
     repo_path: str
     change_intent: str
     allow_inferred: bool = True
+
+
+class AskRequest(BaseModel):
+    repo_path: str
+    question: str = Field(min_length=1, max_length=2000)
 
 
 class ReviewRequest(BaseModel):
@@ -60,7 +66,9 @@ def _resolve_repo(repo_path: str) -> Path:
 
 
 @router.post("/locate", response_model=LocatorResult)
-def locate_endpoint(body: LocateRequest, llm: BaseChatModel = Depends(get_llm)) -> LocatorResult:
+def locate_endpoint(
+    body: LocateRequest, request: Request, llm: BaseChatModel = Depends(get_llm)
+) -> LocatorResult:
     repo = _resolve_repo(body.repo_path)
     try:
         resource = ResourceContext.from_backend(body.resource)
@@ -74,13 +82,25 @@ def locate_endpoint(body: LocateRequest, llm: BaseChatModel = Depends(get_llm)) 
         graph = NullGraph()
     try:
         return locate(
-            resource, repo, graph, llm, body.change_intent, allow_inferred=body.allow_inferred
+            resource,
+            repo,
+            graph,
+            llm,
+            body.change_intent,
+            allow_inferred=body.allow_inferred,
+            retriever=getattr(request.app.state, "retriever", None),
         )
     except RuntimeError:
         log.exception("locate failed for resource %s", resource.id)
         raise HTTPException(
             status_code=503, detail="locator failed: ripgrep unavailable or search error"
         ) from None
+
+
+@router.post("/ask", response_model=AskResult)
+def ask_endpoint(body: AskRequest, request: Request, llm: BaseChatModel = Depends(get_llm)) -> AskResult:
+    repo = _resolve_repo(body.repo_path)
+    return ask(repo, body.question, llm, retriever=getattr(request.app.state, "retriever", None))
 
 
 @router.post("/review", response_model=ReviewResponse)
