@@ -42,7 +42,7 @@ uv run python scripts/demo.py
 
 This copies `tests/locator/fixtures/functions_app` to a temp folder, pretends the resource is a Function App named `orders-func`, and prints the result as JSON. It uses a fake LLM, so it runs offline and costs nothing.
 
-The first lines show `(reason: ok)`, and the JSON has `"reason": "ok"`. You should see `.github/workflows/deploy.yml` ranked first, then `function_app.py` and `host.json`.
+The output starts with a `(resource: ...)` line and, if there is no Repowise index, a notice about it. The `(reason: ok)` line and the JSON come after that, and the JSON has `"reason": "ok"`. You should see `.github/workflows/deploy.yml` ranked first, then `function_app.py` and `host.json`.
 
 Try a name that doesn't exist:
 
@@ -193,7 +193,7 @@ The pipeline is a LangGraph `StateGraph` defined in `ai_service/locator/agent.py
 3. **Inferred search**, only when the literal name is not found (`templates.py` and `agent.py`). `locate(..., allow_inferred=False)` is off by default in the library. The API's `allow_inferred` field defaults to true, and `scripts/demo.py` turns it on unless you pass `--no-inferred`.
    - **Name templates.** `find_name_templates` looks for IaC name templates that would produce the resource name: Terraform `"${var.prefix}-func"`, Bicep `'${prefix}-func'`, ARM `concat`/`format`, GitHub Actions `${{ }}`. Matching is case-insensitive and lines over 2000 characters are skipped. It also returns the files that hold the captured variable values (for example the `.tfvars` or parameters file). Evidence kind is `name_template`, and the result `reason` is `inferred`.
    - **LLM search.** If no template matches, a bounded search runs (15 steps). The model first sees only file paths (plus retriever hits, if a `Retriever` is plugged in, see section 5). It reads files with the same read-only tools and may keep only files it read in this run, each with a reason. Evidence kind is `agent_inferred`, and the `reason` is `inferred`. If it keeps nothing, the result is `no_anchor`.
-   - If the LLM provider fails 3 times in a row, the loop stops and falls back to the ranked candidates. Only the exception type is logged.
+   - If the LLM provider fails 3 times in a row during the inferred search, the loop stops and the result is `no_anchor` with no files. (The fallback to ranked candidates applies only to the normal agent in step 6.) Only the exception type is logged.
    - The LLM search is skipped when the resource name is empty.
 4. **Graph expand** (`graph.py`). If the repo has a Repowise index, we add the files that import, or are imported by, the top 10 candidates (+0.3 each). Without an index we skip this step and report `graph_used: false`.
 5. **Proximity** (in `agent.py`). In monorepos, files near a name hit get +1.0. Unrelated glob-only files are dropped when the name is clearly localised to one service folder.
