@@ -232,3 +232,27 @@ def test_prompt_contains_intent_resource_and_candidates():
     assert "function_app" in text
     assert ".github/workflows/deploy.yml" in text
     assert '"tool"' in text and '"final"' in text
+
+
+def test_prompt_has_no_source_snippets():
+    snippet = "HTTP API for order intake"
+    assert snippet in (MONOREPO / "services/orders-func/function_app.py").read_text()
+    llm = _llm({"final": []})
+
+    locate(_func_resource(), MONOREPO, NullGraph(), llm, INTENT)
+
+    first = "\n".join(llm.received[0])
+    assert snippet not in first
+    assert "term 'orders-func' (line 1)" in first
+    assert "glob 'host.json'" in first
+
+
+def test_nested_trigger_keeps_app_root_files():
+    llm = _llm({"final": []})
+
+    result = locate(_func_resource(), FIXTURES / "nested_app", NullGraph(), llm, INTENT)
+
+    paths = [f.path for f in result.files]
+    assert paths[0] == "app/OrdersTrigger/__init__.py"
+    assert {"app/host.json", "app/OrdersTrigger/function.json"} <= set(paths)
+    assert "other_app/host.json" not in paths

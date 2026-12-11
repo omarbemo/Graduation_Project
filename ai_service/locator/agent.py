@@ -192,6 +192,8 @@ def _within(directory: PurePosixPath, ancestor: PurePosixPath) -> bool:
 def _apply_proximity(candidates: list[FileCandidate], name: str) -> list[FileCandidate]:
     """Monorepo proximity: favour files near name hits, drop unrelated glob-only files.
 
+    A file is near a name hit when its directory is inside a name-hit directory, or
+    is a non-root ancestor of one (e.g. app/host.json above app/Trigger/__init__.py).
     Glob-only files are dropped only when the name is localised to a service folder,
     i.e. some name-hit directory also holds a category (non-IaC) glob match.
     """
@@ -202,7 +204,10 @@ def _apply_proximity(candidates: list[FileCandidate], name: str) -> list[FileCan
         return candidates
 
     def near(c: FileCandidate) -> bool:
-        return any(_within(PurePosixPath(c.path).parent, d) for d in hit_dirs)
+        own = PurePosixPath(c.path).parent
+        return any(
+            _within(own, d) or (own != PurePosixPath(".") and _within(d, own)) for d in hit_dirs
+        )
 
     def category_glob(c: FileCandidate) -> bool:
         return any(
@@ -223,10 +228,18 @@ def _sorted(candidates: list[FileCandidate]) -> list[FileCandidate]:
     return sorted(candidates, key=lambda c: (-c.score, c.path))
 
 
+def _evidence_label(e: Evidence) -> str:
+    """Describe evidence without any file content (term snippets are stripped)."""
+    if e.kind == "anchor_match" and e.detail.startswith("term '"):
+        label = e.detail.split("':", 1)[0] + "'"
+        return f"{label} (line {e.line})" if e.line is not None else label
+    return e.detail[:100]
+
+
 def _prompt(resource: ResourceContext, intent: str, candidates: list[FileCandidate]) -> str:
     rows = []
     for c in candidates[:PROMPT_CANDIDATES]:
-        details = "; ".join(e.detail[:100] for e in c.evidence[:2])
+        details = "; ".join(_evidence_label(e) for e in c.evidence[:3])
         rows.append(f"- {c.path} (score {c.score:g}): {details}")
     return (
         f"Change intent: {intent}\n"
