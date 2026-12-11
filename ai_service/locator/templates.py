@@ -19,6 +19,7 @@ MIN_LITERAL_CHARS = 3
 MIN_VALUE_CHARS = 3
 MAX_DETAIL_CHARS = 100
 MAX_VALUE_EVIDENCE = 5
+MAX_LINE_CHARS = 2000  # bound regex work on repo-controlled lines
 
 TEMPLATE_GLOBS = ("*.tf", "*.bicep", "azuredeploy*.json", ".github/workflows/*.yml")
 VALUE_GLOBS = (
@@ -28,8 +29,8 @@ VALUE_GLOBS = (
 # A template is a list of parts: (is_interpolation, text).
 Template = list[tuple[bool, str]]
 
-_TF_STRING = re.compile(r'"(?:[^"\\$]|\\.|\$\{[^}]*\}|\$)*"')
-_BICEP_STRING = re.compile(r"'(?:[^'\\$]|\\.|\$\{[^}]*\}|\$)*'")
+_TF_STRING = re.compile(r'"(?:[^"\\$]|\\.|\$\{[^}]*\}|\$(?!\{))*"')
+_BICEP_STRING = re.compile(r"'(?:[^'\\$]|\\.|\$\{[^}]*\}|\$(?!\{))*'")
 _TF_INTERP = re.compile(r"\$\{[^}]*\}")
 _GHA_INTERP = re.compile(r"\$\{\{.*?\}\}")
 _ARM_EXPR = re.compile(r'"\[\s*(concat|format)\((.*)\)\s*\]"')
@@ -82,6 +83,8 @@ def _arm_template(func: str, body: str) -> Template:
 
 
 def _line_templates(line: str, path: str) -> list[Template]:
+    if len(line) > MAX_LINE_CHARS:
+        return []
     name = path.rsplit("/", 1)[-1]
     if name.endswith(".tf"):
         return [t for s in _TF_STRING.findall(line) if (t := _split(s[1:-1], _TF_INTERP))]

@@ -79,3 +79,19 @@ def test_secret_files_not_scanned(tmp_path: Path):
     )
     paths = [c.path for c in find_name_templates(repo, "orders-func")]
     assert paths == ["main.tf"]
+
+
+def test_unterminated_long_line_is_fast(tmp_path: Path):
+    import time
+
+    repo = _repo(
+        tmp_path,
+        {
+            "a.tf": 'x = "' + "${a}" * 200 + "\n",
+            "b.bicep": "x = '" + "${a}" * 200 + "\n",
+            "c.tf": 'x = "' + "${a}" * 30 + "\n",
+        },
+    )
+    start = time.monotonic()
+    assert find_name_templates(repo, "orders-func") == []
+    assert time.monotonic() - start < 2

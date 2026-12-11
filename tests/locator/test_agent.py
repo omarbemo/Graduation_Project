@@ -483,3 +483,15 @@ def test_templated_name_is_inferred():
     assert result.reason == "inferred"
     assert "infra/main.tf" in [f.path for f in result.files]
     assert any(e.kind == "name_template" for f in result.files for e in f.evidence)
+
+
+def test_inferred_step_cap_returns_step_cap():
+    llm = _llm({"tool": "list_dir", "args": {"path": "."}})
+
+    result = locate(
+        _func_resource("orders-func"), FIXTURES / "templated_iac", NullGraph(), llm, INTENT,
+        max_steps=2,
+    )
+
+    assert result.reason == "step_cap"
+    assert "infra/main.tf" in [f.path for f in result.files]
