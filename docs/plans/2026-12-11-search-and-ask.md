@@ -4,7 +4,7 @@
 
 **Spec:** none written. The source is the conversation with the project owner on 2026-12-11, which approved three features:
 1. Name-piece and IaC-variable matching first, then a bounded LLM search, with results returned as `reason: "inferred"`.
-2. An optional semantic index that matches by meaning and runs locally, using an on-prem embedding model.
+2. Semantic (meaning-based) search: reuse the owner's existing "mini rag" module (added later). This plan only defines the `Retriever` hook it plugs into.
 3. A separate `/ask` endpoint for free-form repo questions, kept apart from the strict `/locate`.
 
 **Existing code:** `ai_service/locator/` (see `README.md` section 4 "How it works"). Read `agent.py` before touching it.
@@ -85,72 +85,43 @@
 
 ---
 
-## Task 3: Local semantic index
+## Task 3: (dropped) Semantic index
 
-**Files:** create `ai_service/locator/semantic.py`, `tests/locator/test_semantic.py`; modify `pyproject.toml` (add `numpy>=1.26` to `dependencies`; add an optional extra `[project.optional-dependencies] semantic = ["fastembed>=0.4"]`), `ai_service/locator/search.py` (add `.locator` to `EXCLUDED_DIRS`), `.gitignore` (add `.locator/`).
-
-**Interfaces:**
-```python
-class Embedder(Protocol):
-    name: str                      # model id, stored in the index
-    def embed(self, texts: list[str]) -> list[list[float]]: ...
-
-class FastEmbedEmbedder:           # lazy-imports fastembed; model from env LOCATOR_EMBED_MODEL,
-    ...                            # default "BAAI/bge-small-en-v1.5"; clear RuntimeError if fastembed missing
-
-@dataclass
-class Chunk:
-    path: str        # repo-relative posix
-    start: int       # 1-based line
-    end: int
-
-@dataclass
-class Hit:
-    path: str
-    start: int
-    end: int
-    score: float     # cosine similarity
-
-def build_index(repo: Path, embedder: Embedder) -> int        # returns chunk count
-def load_index(repo: Path) -> "SemanticIndex | None"           # None if missing/corrupt
-class SemanticIndex:
-    def search(self, query: str, embedder: Embedder, k: int = 10) -> list[Hit]
-```
-**Behavior:**
-- Walk the repo with ripgrep `--files` and the same exclusions as `search.py` (no `.git`, `.repowise`, `.locator`, secret globs, sensitive config). Keep files where `is_readable` is True.
-- Chunk each file into windows of `CHUNK_LINES = 60` with `CHUNK_OVERLAP = 10`. Prefix each chunk's embedded text with `path` so file names count. Skip empty chunks. Cap at `MAX_CHUNKS = 20000` and stop with a logged warning if exceeded.
-- Store the index in `<repo>/.locator/`: `vectors.npy` (float32, L2-normalised), `chunks.json` (list of `{path,start,end}`), and `meta.json` (`{"model": embedder.name, "dim": d, "commit": <git HEAD sha or null>, "chunks": n}`). Write to a temp dir and rename, so a crash never leaves a half index.
-- `search`: embed the query, take cosine (dot product of normalised vectors) and return the top k. Refuse (raise `ValueError`) if `embedder.name != meta["model"]`. Drop hits whose file no longer exists or is no longer readable.
-- The index stores no file text, only vectors and line ranges. Text is re-read from disk when needed.
-- CLI: `uv run python -m ai_service.locator.semantic build <repo>` builds with `FastEmbedEmbedder` and prints the chunk count. `... search <repo> "<query>"` prints the top 10 hits as `path:start-end score`.
-
-**Tests (use a fake embedder: deterministic hashed bag-of-words of dim 64, `name="fake-bow"`):**
-- Build on `functions_app` writes the three files. `meta.json` has the model, dim and chunk count.
-- `.env` and `local.settings.json` contents are never embedded. Spy on `embed` and assert no secret text was passed.
-- A query containing words from `helpers/storage.py` ranks that file first.
-- Model mismatch raises `ValueError`.
-- `load_index` on a repo without an index returns None. A corrupt `meta.json` also returns None.
-- Chunking: a 130-line file gives chunks `1-60`, `51-110`, `101-130`.
-- `anchor_search` and the agent's `list_dir` do not show `.locator`.
+The owner already has a RAG module ("mini rag") that will be added to this repo later. We do not build an index or embeddings. Task 4 defines a small `Retriever` protocol that a mini-rag adapter will implement.
 
 ---
 
 ## Task 4: Wire semantic seeds + `/ask` endpoint
 
-**Files:** create `ai_service/locator/ask.py`, `tests/locator/test_ask.py`, `scripts/ask.py`; modify `ai_service/locator/agent.py` (accept `semantic_seeds`), `ai_service/locator/api.py`, `ai_service/main.py` (embedder on app state), `tests/locator/test_api.py`.
+**Files:** create `ai_service/locator/retriever.py`, `ai_service/locator/ask.py`, `tests/locator/test_ask.py`, `scripts/ask.py`; modify `ai_service/locator/agent.py` (accept `retriever`), `ai_service/locator/api.py`, `ai_service/main.py` (retriever on app state), `tests/locator/test_api.py`.
+
+**Retriever hook (`retriever.py`):**
+```python
+@dataclass
+class Hit:
+    path: str            # repo-relative posix
+    start: int | None = None
+    end: int | None = None
+    score: float = 0.0
+
+class Retriever(Protocol):
+    def search(self, repo: Path, query: str, k: int = 10) -> list[Hit]: ...
+```
+- `filter_hits(repo, hits) -> list[Hit]`: keep only hits whose path resolves inside the repo through `agent._resolve` and passes `is_readable`, deduped by `(path, start, end)`. Every use of retriever output goes through this filter (retriever output is untrusted).
+- No implementation ships here. A mini-rag adapter will implement `Retriever` later. Tests use a stub retriever.
 
 **Semantic seeds in locate:**
-- `locate(..., semantic: tuple[SemanticIndex, Embedder] | None = None)`. In `search_node` (Task 2), when `semantic` is given, query it with `f"{resource.name} {resource.type} {resource.category}"` and append the hit paths (deduped) to the seed list before the cap. Semantic hits never create candidates by themselves, and never turn `no_anchor` into a result without the agent keeping a file it read.
-- `api.locate_endpoint`: if `app.state.embedder` is set and `load_index(repo)` returns an index, pass `semantic=(index, embedder)`. Otherwise pass None.
+- `locate(..., retriever: Retriever | None = None)`. In `search_node` (Task 2), when `retriever` is given, query it with `f"{resource.name} {resource.type} {resource.category}"` and append the hit paths (deduped) to the seed list before the cap. Semantic hits never create candidates by themselves, and never turn `no_anchor` into a result without the agent keeping a file it read.
+- `api.locate_endpoint`: pass `app.state.retriever` (None by default). `create_app(llm=None, retriever=None)` stores it.
 
 **`ask.py`:**
 ```python
 class AskSource(BaseModel): path: str; start: int | None = None; end: int | None = None
 class AskResult(BaseModel): answer: str; sources: list[AskSource]; steps: int
 def ask(repo: Path, question: str, llm: BaseChatModel,
-        semantic: tuple[SemanticIndex, Embedder] | None = None, max_steps: int = 15) -> AskResult
+        retriever: Retriever | None = None, max_steps: int = 15) -> AskResult
 ```
-- Same tools as the locator agent (`read_file`, `grep`, `list_dir`), reusing the agent's tool functions (import them, don't copy). Add a tool `search` (args `{"query": str}`) when `semantic` is given. It returns the top 10 hits as `path:start-end`, with paths only.
+- Same tools as the locator agent (`read_file`, `grep`, `list_dir`), reusing the agent's tool functions (import them, don't copy). Add a tool `search` (args `{"query": str}`) when `retriever` is given. It returns the top 10 hits as `path:start-end`, with paths only.
 - Protocol: one JSON object per reply. Tools as above, ending with `{"answer": "<text>", "sources": [{"path", "start", "end"}]}`. The system prompt says: answer only from files you read; cite sources; say you don't know if the files don't show it.
 - First user message: the question plus the repo's top-level `list_dir` output.
 - Keep only sources whose path is in `reads` (read in this run). Cap the answer at `MAX_ANSWER_CHARS = 4000` and the sources at 20.
@@ -158,17 +129,17 @@ def ask(repo: Path, question: str, llm: BaseChatModel,
 
 **API:** `POST /ask` with body `{repo_path: str, question: str}` returns `AskResult`. It uses `_resolve_repo` (same `LOCATOR_REPO_ROOT` rule) and `get_llm` (503 without LLM). A question that is empty or over 2000 chars gives 422.
 
-**`scripts/ask.py`:** CLI `uv run python scripts/ask.py --repo <path> "question" [--llm fake|groq|ollama] [--model id]`. It reuses `make_llm` and `load_dotenv` from `scripts/demo.py` (import them), and uses the semantic index if one exists and fastembed is installed.
+**`scripts/ask.py`:** CLI `uv run python scripts/ask.py --repo <path> "question" [--llm fake|groq|ollama] [--model id]`. It reuses `make_llm` and `load_dotenv` from `scripts/demo.py` (import them). No retriever yet.
 
 **Tests:**
 - The scripted LLM reads `function_app.py` and answers citing it: the answer is returned, and the source is kept.
 - A source for a file never read is dropped.
 - Path escape and secret file reads return tool errors, and `.env` content never appears in any message (use RecordingLLM).
-- `search` tool: available only with semantic. Uses the fake embedder from Task 3.
+- `search` tool: available only with a retriever (stub). Hits outside the repo or on secret files are filtered out.
 - Step cap gives the fallback answer.
 - Unparseable reply gives the correction message and counts as a step.
 - API: 200 happy path. 503 without LLM. 400 for repo outside root. 422 for an empty question.
-- `locate` with `semantic` seeds: a seed path appears in the search prompt. With no agent keep, the result is still `no_anchor`.
+- `locate` with retriever seeds: a seed path appears in the search prompt. With no agent keep, the result is still `no_anchor`.
 
 ---
 
@@ -179,8 +150,8 @@ def ask(repo: Path, question: str, llm: BaseChatModel,
 - README:
   - Update section 4 "How it works": templates step, inferred LLM search, the new `inferred` reason, and the evidence kinds `name_template` and `agent_inferred`.
   - Update section 3 "Getting good results": `no_anchor` now only happens when templates and the LLM search both fail.
-  - New section on the semantic index: install with `uv sync --extra semantic`, build and search commands, the `LOCATOR_EMBED_MODEL` env var, and the fact that the first run downloads the embedding model from Hugging Face. For fully on-prem use, point it at a local model.
+  - Short section on the `Retriever` hook: what it is for (plugging in the mini-rag module), the protocol, and that retriever hits only seed the inferred search and `/ask`.
   - New section on `/ask` and `scripts/ask.py`, with examples.
   - Update the endpoints and environment-variable tables.
-  - Update "What's missing": remove item 1 (provider errors, now done), and note that semantic seeds are used only for the inferred search and `/ask`.
+  - Update "What's missing": remove item 1 (provider errors, now done), and add "write the mini-rag `Retriever` adapter".
 - Run `uv run python scripts/demo.py` and `uv run python scripts/ask.py --repo tests/locator/fixtures/functions_app "what does this app do"` with the fake LLM. Both must run without errors (the fake model's answer content doesn't matter).
