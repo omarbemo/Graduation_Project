@@ -48,7 +48,7 @@ def make_llm(kind: str, model: str | None = None):
                 f"{ROOT / '.env'} (no spaces, no quotes needed) and save the file."
             )
         from langchain_groq import ChatGroq  # reads GROQ_API_KEY
-        return ChatGroq(model=model or "llama-3.3-70b-versatile", temperature=0)
+        return ChatGroq(model=model or "qwen/qwen3.8-27b", temperature=0)
     if kind == "ollama":
         from langchain_ollama import ChatOllama
         return ChatOllama(model=model or "llama3.1", temperature=0)
@@ -57,12 +57,41 @@ def make_llm(kind: str, model: str | None = None):
     return FakeListChatModel(responses=['{"final": []}'] * 5)
 
 
+def category_for(rtype: str, kind: str) -> str:
+    """Map an Azure resource type (+ kind) to the locator's category names."""
+    t, k = rtype.lower(), (kind or "").lower()
+    if t == "microsoft.web/sites":
+        return "function_app" if "functionapp" in k else "app_service"
+    if t == "microsoft.compute/virtualmachines":
+        return "virtual_machine"
+    return t.rsplit("/", 1)[-1]  # no category globs: IaC globs + name search only
+
+
+def load_resource(path: Path) -> dict:
+    """Accept our backend JSON or raw `az resource show` output."""
+    raw = json.loads(path.read_text())
+    if "azureResourceId" in raw:  # already backend shape
+        return raw
+    return {  # az CLI shape: id, name, type, kind, location, resourceGroup, tags
+        "id": raw["id"],
+        "azureResourceId": raw["id"],
+        "name": raw["name"],
+        "type": raw["type"],
+        "category": category_for(raw["type"], raw.get("kind")),
+        "resourceGroup": raw.get("resourceGroup") or raw["id"].split("/")[4],
+        "region": raw.get("location", ""),
+        "tags": raw.get("tags") or {},
+        "properties": raw.get("properties") or {},
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--llm", choices=["fake", "groq", "ollama"], default="fake")
     ap.add_argument("--model", help="model id for groq/ollama")
     ap.add_argument("--list-models", action="store_true", help="groq: print model ids your key can use, then exit")
-    ap.add_argument("--name", default="orders-func", help="resource name to look for")
+    ap.add_argument("--resource", help="resource JSON file: backend shape or `az resource show` output")
+    ap.add_argument("--name", help="override the resource name (default sample: orders-func)")
     ap.add_argument("--repo", help="your own repo path (default: sample repo copy)")
     ap.add_argument("--intent", default="convert VM to Azure Functions")
     a = ap.parse_args()
@@ -73,9 +102,15 @@ def main() -> None:
             print(m)
         return
 
-    raw = json.loads((FIX / "resource_func.json").read_text())
-    raw.update(category="function_app", name=a.name, type="Microsoft.Web/sites")
+    if a.resource:
+        raw = load_resource(Path(a.resource))
+    else:  # sample: pretend the fixture VM is the Function App in the sample repo
+        raw = json.loads((FIX / "resource_func.json").read_text())
+        raw.update(category="function_app", name="orders-func", type="Microsoft.Web/sites")
+    if a.name:
+        raw["name"] = a.name
     resource = ResourceContext.from_backend(raw)
+    print(f"(resource: {resource.name}  type={resource.type}  category={resource.category})")
 
     tmp = None
     if a.repo:

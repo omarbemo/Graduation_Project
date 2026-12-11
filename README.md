@@ -32,7 +32,7 @@ uv sync                 # creates .venv and installs app + dev dependencies
 uv run pytest -q        # expect: 115 passed, 1 deselected
 ```
 
-The deselected test is the integration test, which needs a real Repowise index (see section 5).
+The deselected test is the integration test, which needs a real Repowise index (see section 6).
 
 ### Run the demo
 
@@ -74,8 +74,8 @@ The fake LLM keeps the ranked anchor results unchanged. A real model reads files
 
 Model notes from testing:
 - `qwen/qwen3.8-27b` works.
-- `openai/gpt-oss-120b` and `gpt-oss-20b` fail with `tool_use_failed`. They try native tool calls, which our plain-text protocol doesn't use (see section 7).
-- The script's default Groq model, `llama-3.3-70b-versatile`, may not be available on your key, so always pass `--model`.
+- `openai/gpt-oss-120b` and `gpt-oss-20b` fail with `tool_use_failed`. They try native tool calls, which our plain-text protocol doesn't use (see section 9).
+- The script's default Groq model is `qwen/qwen3.8-27b`. Pass `--model` to use another one from `--list-models`.
 
 ### Option B: Ollama (local, no key, nothing leaves your machine)
 
@@ -94,15 +94,83 @@ This path has not been tested yet.
 | `--llm fake\|groq\|ollama` | `fake` | which model |
 | `--model <id>` | per provider | model id |
 | `--list-models` | | Groq only: print model ids and exit |
+| `--resource <file.json>` | sample Function App | resource JSON: our backend shape or raw `az resource show` output |
 | `--repo <path>` | sample repo copy | run on your own folder |
-| `--name <name>` | `orders-func` | the resource name to look for |
+| `--name <name>` | from the resource | override the resource name |
 | `--intent "<text>"` | `convert VM to Azure Functions` | change intent passed to the agent |
 
-To try it on any project of yours, put an invented resource name into a config, workflow or Terraform file, then run `--repo ~/path/to/project --name that-name`.
+To try it on any project of yours without Azure, put an invented resource name into a config, workflow or Terraform file, then run `--repo ~/path/to/project --name that-name`.
 
 ---
 
-## 3. How it works
+## 3. Using a real Azure resource and its real repo
+
+### Step 1: export the resource from Azure
+
+Install the Azure CLI (`brew install azure-cli`) and sign in with `az login`. Then save the resource's JSON. Reading resources only needs the **Reader** role.
+
+```bash
+# list resources in a resource group to find the one you want
+az resource list -g <resource-group> --query "[].{name:name, type:type, kind:kind}" -o table
+
+# save one resource
+az resource show -g <resource-group> -n <resource-name> \
+  --resource-type <type, e.g. Microsoft.Web/sites> > resource.json
+# or, if you have its full ID:
+az resource show --ids "<azure resource id>" > resource.json
+```
+
+`resource.json` holds resource metadata (name, type, tags, settings), not secrets. Still keep it out of the repo.
+
+### Step 2: get the repo on your machine
+
+```bash
+mkdir -p ~/checkouts && cd ~/checkouts
+git clone <the repo that deploys/implements this resource>
+```
+
+Use the branch that actually deploys to Azure (often `main` or `production`).
+
+### Step 3 (recommended): index the repo for the code graph
+
+See section 6. Without an index you still get results, but files that are only related through imports won't be added.
+
+### Step 4: run the locator
+
+```bash
+cd /path/to/resource_locator
+uv run python scripts/demo.py --resource resource.json --repo ~/checkouts/<repo>
+# with a real model:
+uv run --with langchain-groq python scripts/demo.py --llm groq \
+  --resource resource.json --repo ~/checkouts/<repo> --intent "convert VM to Azure Functions"
+```
+
+The first line of output shows how the resource was read, for example `(resource: orders-func  type=Microsoft.Web/sites  category=function_app)`. Check that it looks right.
+
+How the Azure type becomes a category, which decides the extra file globs:
+
+| Azure type | `kind` | Category |
+|------------|--------|----------|
+| `Microsoft.Web/sites` | contains `functionapp` | `function_app` |
+| `Microsoft.Web/sites` | anything else | `app_service` |
+| `Microsoft.Compute/virtualMachines` | | `virtual_machine` |
+| anything else | | last part of the type (for example `storageaccounts`); only IaC globs and the name search apply |
+
+### Getting good results
+
+The locator can only find files that mention the resource. Its one hard requirement is that the **resource name appears in the repo**, in file contents or as a folder name.
+
+- **`no_anchor` with a real repo** usually means the name is built at deploy time and never written out in full. For example, Terraform with `name = "${var.prefix}-func"`, Bicep with `'${prefix}-func'`, or a name stored in a pipeline variable. Check with `rg -F '<resource-name>' ~/checkouts/<repo>`. If that finds nothing, the locator can't either. Use `--name` with the literal piece that does appear (for example the folder name `orders-func`) to test, and note the case for us: handling generated names is a known gap.
+- **Too many files** usually means the resource group name or a tag value (both are search terms) appears all over the repo. Look at each file's `evidence` to see which term matched.
+- **Wrong repo or branch** is the most common reason for empty or odd results. Make sure the checkout is what deploys this resource.
+- **Real LLM vs fake.** The fake LLM returns every ranked candidate. A real model trims that list to the files it can justify, so compare both on the same resource.
+- **Score is a ranking, not a probability.** Name matches in IaC files and files near them rank highest.
+
+Please keep a note of every resource you try: the files that should have been found, and what the locator returned. Those notes are what we need to build the evaluation set (section 9, item 2).
+
+---
+
+## 4. How it works
 
 ```
 resource JSON ──► anchors ──► ripgrep search ──► graph expand ──► LLM agent ──► finalize ──► files + evidence
@@ -155,7 +223,7 @@ Customer code is sensitive, so these rules exist on purpose. Don't loosen them w
 
 ---
 
-## 4. Running the HTTP service
+## 5. Running the HTTP service
 
 The FastAPI app lives in `ai_service/main.py` (`create_app(llm=...)`). **The app does not build an LLM by itself.** The host service passes one in. Without one, `/locate` returns 503 "LLM not configured".
 
@@ -207,13 +275,13 @@ The `resource` shape is our backend's resource JSON (see `tests/locator/fixtures
 | Variable | Used by | Meaning |
 |----------|---------|---------|
 | `LOCATOR_REPO_ROOT` | API | required; allowed parent folder for `repo_path` |
-| `LOCATOR_CRITIQUE_ENABLED` | `/review` | must be `1` to enable Critique (off by default, see section 6) |
+| `LOCATOR_CRITIQUE_ENABLED` | `/review` | must be `1` to enable Critique (off by default, see section 7) |
 | `LOCATOR_CRITIQUE_BIN` | `/review` | optional path to the `critique` binary |
 | `GROQ_API_KEY` | `scripts/demo.py` only | read from `.env` |
 
 ---
 
-## 5. Optional: the code graph (Repowise)
+## 6. Optional: the code graph (Repowise)
 
 Repowise indexes a repo's imports so the locator can add related files. It's installed as a dev dependency. Indexing runs offline and needs no LLM, but the repo must be a git repo:
 
@@ -234,7 +302,7 @@ See `spikes/repowise_spike.md` for the details we found while evaluating it.
 
 ---
 
-## 6. Optional: diff review (Critique)
+## 7. Optional: diff review (Critique)
 
 `/review` runs the [Critique](https://critique.sh) CLI on the AI-edited diff before a human approves it.
 
@@ -249,7 +317,7 @@ The output parser was written against a hand-made sample marked ASSUMED (`tests/
 
 ---
 
-## 7. Project layout
+## 8. Project layout
 
 ```
 ai_service/
@@ -275,7 +343,7 @@ Notes for working on the code:
 
 ---
 
-## 8. What's missing (next work)
+## 9. What's missing (next work)
 
 In priority order:
 
