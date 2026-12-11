@@ -8,11 +8,15 @@ from fastapi import FastAPI
 from langchain_core.language_models import BaseChatModel
 
 from ai_service.locator.api import router as locator_router
+from ai_service.locator.retriever import Retriever
 
 
-def create_app(llm: BaseChatModel | None = None) -> FastAPI:
+def create_app(
+    llm: BaseChatModel | None = None, retriever: Retriever | None = None
+) -> FastAPI:
     app = FastAPI(title="ai_service")
     app.state.llm = llm
+    app.state.retriever = retriever
     app.include_router(locator_router)
     return app
 

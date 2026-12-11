@@ -589,3 +589,38 @@ def test_search_prompt_has_paths_only_and_no_secrets():
     assert "fake-not-a-real-connection-string" not in text
     assert ".env" not in text.replace("Change intent", "")
     assert '"version"' not in text  # host.json content
+
+
+class StubRetriever:
+    def __init__(self, hits):
+        self.hits = hits
+        self.queries: list[str] = []
+
+    def search(self, repo, query, k=10):
+        self.queries.append(query)
+        return self.hits
+
+
+def test_search_seeds_include_retriever_hits():
+    from ai_service.locator.retriever import Hit
+
+    retriever = StubRetriever([Hit("helpers/storage.py"), Hit("../outside.py"), Hit(".env")])
+    llm = _llm(_final())
+
+    result = _search(llm, retriever=retriever)
+
+    assert retriever.queries == ["zz-nonexistent Microsoft.Compute/virtualMachines function_app"]
+    prompt = llm.received[0][1]
+    assert "- helpers/storage.py" in prompt
+    assert "outside.py" not in prompt and ".env" not in prompt
+    assert result.reason == "no_anchor"
+    assert result.files == []
+
+
+def test_retriever_hits_alone_never_become_results():
+    from ai_service.locator.retriever import Hit
+
+    llm = _llm({"final": [{"path": "helpers/storage.py", "reason": "looks relevant"}]})
+    result = _search(llm, retriever=StubRetriever([Hit("helpers/storage.py")]))
+    assert result.reason == "no_anchor"
+    assert result.files == []

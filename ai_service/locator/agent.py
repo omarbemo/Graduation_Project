@@ -14,6 +14,7 @@ from langgraph.graph import END, StateGraph
 from ai_service.locator.anchors import IAC_GLOBS, Anchors, derive_anchors
 from ai_service.locator.graph import RepoGraph
 from ai_service.locator.models import Evidence, FileCandidate, LocatorResult, ResourceContext
+from ai_service.locator.retriever import Hit, Retriever, filter_hits
 from ai_service.locator.safety import is_readable
 from ai_service.locator.search import (
     EXCLUDED_DIRS,
@@ -185,7 +186,7 @@ def _parse(text: str) -> dict | None:
             obj, _ = decoder.raw_decode(text, match.start())
         except ValueError:
             continue
-        if isinstance(obj, dict) and ("tool" in obj or "final" in obj):
+        if isinstance(obj, dict) and ("tool" in obj or "final" in obj or "answer" in obj):
             return obj
     return None
 
@@ -344,14 +345,18 @@ def _prompt(resource: ResourceContext, intent: str, candidates: list[FileCandida
     )
 
 
-def _seed_paths(repo: Path, anchors: Anchors) -> list[str]:
+def _seed_paths(
+    repo: Path, anchors: Anchors, hits: list[Hit] | None = None
+) -> list[str]:
     """Readable files the search agent starts from (paths only, capped)."""
     seeds: list[str] = []
     for glob in [*anchors.file_globs, *VALUE_GLOBS]:
         for path in _files_matching(_rg(), repo, glob):
             if path not in seeds and is_readable(repo / path):
                 seeds.append(path)
-    # Seam: a later task appends retriever hits to `seeds` here.
+    for hit in filter_hits(repo, hits or []):
+        if hit.path not in seeds:
+            seeds.append(hit.path)
     return seeds[:PROMPT_CANDIDATES]
 
 
@@ -375,6 +380,7 @@ def locate(
     change_intent: str,
     max_steps: int = 25,
     allow_inferred: bool = False,
+    retriever: Retriever | None = None,
 ) -> LocatorResult:
     repo = Path(repo)
 
@@ -438,9 +444,12 @@ def locate(
 
     def search_node(state: State) -> State:
         reads: list[str] = []
+        hits = retriever.search(repo, f"{name} {resource.type} {resource.category}") if retriever else []
         messages: list[BaseMessage] = [
             SystemMessage(SEARCH_PROTOCOL),
-            HumanMessage(_search_prompt(resource, change_intent, _seed_paths(repo, state["anchors"]))),
+            HumanMessage(_search_prompt(
+                    resource, change_intent, _seed_paths(repo, state["anchors"], hits)
+                )),
         ]
         kept, _ = _agent_loop(llm, messages, repo, SEARCH_MAX_STEPS, reads)
         found: dict[str, FileCandidate] = {}
