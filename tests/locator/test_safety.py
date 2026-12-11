@@ -77,3 +77,16 @@ def test_symlink_unreadable(tmp_path: Path):
 
     assert is_readable(target) is True
     assert is_readable(link) is False
+
+
+def test_sensitive_config_unreadable(tmp_path: Path):
+    from ai_service.locator.safety import is_sensitive_config
+
+    for name in ("local.settings.json", "appsettings.json", "AppSettings.Production.json"):
+        path = tmp_path / name
+        path.write_text('{"a": 1}\n')
+        assert is_readable(path) is False
+        assert is_sensitive_config(path) is True
+    plain = tmp_path / "settings.json"
+    plain.write_text("{}\n")
+    assert is_sensitive_config(plain) is False

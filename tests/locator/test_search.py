@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -93,3 +94,107 @@ def test_missing_rg_raises(monkeypatch):
 
     with pytest.raises(RuntimeError, match="ripgrep not found"):
         anchor_search(REPO, Anchors(terms=["x"], file_globs=[]))
+
+
+def _recording_run(monkeypatch) -> list:
+    outputs: list = []
+    real = search.subprocess.run
+
+    def run(argv, **kwargs):
+        proc = real(argv, **kwargs)
+        outputs.append((argv, proc.stdout))
+        return proc
+
+    monkeypatch.setattr(search.subprocess, "run", run)
+    return outputs
+
+
+def test_repowise_index_never_searched(tmp_path: Path):
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "pages.md").write_text("orders-func lives here\n")
+    (tmp_path / ".repowise" / "deploy.tf").write_text('name = "orders-func"\n')
+    (tmp_path / "main.tf").write_text('name = "orders-func"\n')
+
+    result = anchor_search(tmp_path, Anchors(name="orders-func", terms=["orders-func"], file_globs=["*.tf"]))
+
+    assert [c.path for c in result] == ["main.tf"]
+
+
+def test_secret_files_never_read_by_rg(tmp_path: Path, monkeypatch):
+    (tmp_path / ".ENV").write_text("NAME=orders-func\n")
+    (tmp_path / "db.PEM").write_text("orders-func\n")
+    (tmp_path / "my_Secret.txt").write_text("orders-func\n")
+    (tmp_path / "app.py").write_text("NAME = 'orders-func'\n")
+    outputs = _recording_run(monkeypatch)
+
+    result = anchor_search(tmp_path, Anchors(name="orders-func", terms=["orders-func"], file_globs=["*"]))
+
+    assert [c.path for c in result] == ["app.py"]
+    rg_output = "".join(out for _, out in outputs)
+    for name in (".ENV", "db.PEM", "my_Secret.txt"):
+        assert name not in rg_output
+
+
+def test_exclusions_built_from_safety_globs():
+    from ai_service.locator.safety import SECRET_GLOBS, SENSITIVE_CONFIG_GLOBS
+
+    args = search.RG_CONTENT_ARGS
+    for glob in (*SECRET_GLOBS, *SENSITIVE_CONFIG_GLOBS):
+        assert ["--iglob", f"!{glob}"] in [args[i : i + 2] for i in range(len(args) - 1)]
+    for glob in SENSITIVE_CONFIG_GLOBS:
+        assert f"!{glob}" not in search.RG_PATH_ARGS
+    for args in (search.RG_CONTENT_ARGS, search.RG_PATH_ARGS):
+        assert "!.git" in args and "!.repowise" in args
+
+
+def test_sensitive_config_glob_evidence_only(tmp_path: Path):
+    conn = "DefaultEndpointsProtocol=https;AccountKey=fake-not-real"
+    (tmp_path / "local.settings.json").write_text(
+        f'{{"Values": {{"APP": "orders-func", "AzureWebJobsStorage": "{conn}"}}}}\n'
+    )
+    (tmp_path / "function_app.py").write_text("APP = 'orders-func'\n")
+    anchors = Anchors(
+        name="orders-func", terms=["orders-func"], file_globs=["local.settings.json"]
+    )
+
+    by_path = {c.path: c for c in anchor_search(tmp_path, anchors)}
+
+    settings = by_path["local.settings.json"]
+    assert [e.detail for e in settings.evidence] == ["glob 'local.settings.json'"]
+    assert all(e.line is None for e in settings.evidence)
+    assert settings.score == 0.5
+
+
+def test_sensitive_config_symlink_not_returned(tmp_path: Path):
+    (tmp_path / "real.json").write_text("{}\n")
+    (tmp_path / "local.settings.json").symlink_to(tmp_path / "real.json")
+
+    anchors = Anchors(name="x", terms=[], file_globs=["local.settings.json"])
+
+    assert anchor_search(tmp_path, anchors) == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read chmod 000 files")
+def test_unreadable_file_keeps_partial_results(tmp_path: Path, caplog):
+    (tmp_path / "ok.py").write_text("NAME = 'orders-func'\n")
+    locked = tmp_path / "locked.py"
+    locked.write_text("NAME = 'orders-func'\n")
+    locked.chmod(0)
+    try:
+        with caplog.at_level("WARNING", logger="ai_service.locator.search"):
+            result = anchor_search(tmp_path, Anchors(name="orders-func", terms=["orders-func"], file_globs=[]))
+    finally:
+        locked.chmod(0o644)
+
+    assert [c.path for c in result] == ["ok.py"]
+    assert "partial" in caplog.text
+
+
+def test_rg_error_without_output_raises(tmp_path: Path, monkeypatch):
+    def run(argv, **kwargs):
+        return search.subprocess.CompletedProcess(argv, 2, "", "boom")
+
+    monkeypatch.setattr(search.subprocess, "run", run)
+
+    with pytest.raises(RuntimeError, match="ripgrep failed"):
+        anchor_search(tmp_path, Anchors(terms=["x"], file_globs=[]))

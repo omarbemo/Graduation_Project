@@ -1,11 +1,19 @@
 import json
+import logging
 import shutil
 import subprocess
 from pathlib import Path
 
 from ai_service.locator.anchors import IAC_GLOBS, Anchors
 from ai_service.locator.models import Evidence, FileCandidate
-from ai_service.locator.safety import is_readable
+from ai_service.locator.safety import (
+    SECRET_GLOBS,
+    SENSITIVE_CONFIG_GLOBS,
+    is_readable,
+    is_sensitive_config,
+)
+
+log = logging.getLogger(__name__)
 
 TERM_SCORE = 1.0
 GLOB_SCORE = 0.5
@@ -13,7 +21,21 @@ IAC_NAME_BONUS = 1.0
 SNIPPET_CHARS = 200
 MAX_LINES_PER_TERM_FILE = 5
 
-_RG_BASE = ["--hidden", "-g", "!.git", "--max-filesize", "1M"]
+
+def _iglob_excludes(globs: tuple[str, ...]) -> list[str]:
+    return [arg for glob in globs for arg in ("--iglob", f"!{glob}")]
+
+
+# Single source of truth for every rg exclusion (search and the agent's grep).
+# Path-only listings (--files) may name sensitive config files; content searches
+# (which read files) exclude them too.
+EXCLUDED_DIRS = (".git", ".repowise")
+RG_PATH_ARGS = [
+    "--hidden", "--max-filesize", "1M",
+    *[arg for d in EXCLUDED_DIRS for arg in ("-g", f"!{d}")],
+    *_iglob_excludes(SECRET_GLOBS),
+]
+RG_CONTENT_ARGS = [*RG_PATH_ARGS, *_iglob_excludes(SENSITIVE_CONFIG_GLOBS)]
 
 
 def _rg() -> str:
@@ -23,12 +45,16 @@ def _rg() -> str:
     return binary
 
 
-def _run(rg: str, repo: Path, args: list[str]) -> str:
+def _run(rg: str, repo: Path, args: list[str], base: list[str] = RG_CONTENT_ARGS) -> str:
+    """Run rg; exit 2 with output (e.g. one unreadable file) keeps partial results."""
     proc = subprocess.run(
-        [rg, *_RG_BASE, *args], cwd=repo, capture_output=True, text=True, check=False
+        [rg, *base, *args], cwd=repo, capture_output=True, text=True, check=False
     )
     if proc.returncode > 1:
-        raise RuntimeError(f"ripgrep failed: {proc.stderr.strip()}")
+        if proc.returncode == 2 and proc.stdout:
+            log.warning("ripgrep partial results (exit 2): %s", proc.stderr.strip())
+        else:
+            raise RuntimeError(f"ripgrep failed: {proc.stderr.strip()}")
     return proc.stdout
 
 
@@ -37,7 +63,7 @@ def _clean(path: str) -> str:
 
 
 def _files_matching(rg: str, repo: Path, glob: str) -> list[str]:
-    out = _run(rg, repo, ["--files", "-g", glob, "."])
+    out = _run(rg, repo, ["--files", "-g", glob, "."], base=RG_PATH_ARGS)
     return [_clean(line) for line in out.splitlines() if line]
 
 
@@ -96,10 +122,17 @@ def anchor_search(repo: Path, anchors: Anchors) -> list[FileCandidate]:
         for path in _files_matching(rg, repo, glob):
             add(path, GLOB_SCORE, [Evidence(kind="anchor_match", detail=f"glob '{glob}'")])
 
-    candidates = [
-        FileCandidate(path=path, score=score, evidence=evidence[path])
-        for path, score in scores.items()
-        if is_readable(repo / path)
-    ]
+    candidates: list[FileCandidate] = []
+    for path, score in scores.items():
+        target = repo / path
+        if is_readable(target):
+            candidates.append(FileCandidate(path=path, score=score, evidence=evidence[path]))
+        elif is_sensitive_config(target) and target.is_file() and not target.is_symlink():
+            # Path-only: report the glob match, never any content evidence.
+            globs = [e for e in evidence[path] if e.detail.startswith("glob '")]
+            if globs:
+                candidates.append(
+                    FileCandidate(path=path, score=GLOB_SCORE * len(globs), evidence=globs)
+                )
     candidates.sort(key=lambda c: (-c.score, c.path))
     return candidates

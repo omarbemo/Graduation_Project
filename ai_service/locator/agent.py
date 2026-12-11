@@ -14,7 +14,7 @@ from ai_service.locator.anchors import IAC_GLOBS, Anchors, derive_anchors
 from ai_service.locator.graph import RepoGraph
 from ai_service.locator.models import Evidence, FileCandidate, LocatorResult, ResourceContext
 from ai_service.locator.safety import is_readable
-from ai_service.locator.search import _clean, _rg, _run, anchor_search
+from ai_service.locator.search import EXCLUDED_DIRS, _clean, _rg, _run, anchor_search
 
 MAX_READ_LINES = 200
 MAX_GREP_MATCHES = 50
@@ -87,7 +87,10 @@ def _read_file(repo: Path, args: dict, reads: list[str]) -> str:
     except (TypeError, ValueError):
         raise ToolError("start/end must be integers") from None
     end = min(max(end, start), start + MAX_READ_LINES - 1)
-    lines = target.read_text(errors="replace").splitlines()[start - 1 : end]
+    try:
+        lines = target.read_text(errors="replace").splitlines()[start - 1 : end]
+    except OSError:
+        raise ToolError(f"'{rel}' could not be read") from None
     if rel not in reads:
         reads.append(rel)
     body = "\n".join(f"{start + i}: {line}" for i, line in enumerate(lines))
@@ -98,7 +101,10 @@ def _grep(repo: Path, args: dict) -> str:
     term = args.get("term")
     if not isinstance(term, str) or not term:
         raise ToolError("term must be a non-empty string")
-    out = _run(_rg(), repo, ["--json", "-F", "--", term, "."])
+    try:
+        out = _run(_rg(), repo, ["--json", "-F", "--", term, "."])
+    except RuntimeError:
+        raise ToolError("search failed") from None
     matches: list[str] = []
     for raw in out.splitlines():
         event = json.loads(raw)
@@ -120,7 +126,7 @@ def _list_dir(repo: Path, args: dict) -> str:
         raise ToolError(f"'{rel}' is not a directory")
     entries: list[str] = []
     for child in sorted(target.iterdir()):
-        if child.is_symlink() or child.name == ".git":
+        if child.is_symlink() or child.name in EXCLUDED_DIRS:
             continue
         if child.is_dir():
             entries.append(child.name + "/")

@@ -1,5 +1,8 @@
 import json
+import os
 from pathlib import Path
+
+import pytest
 
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
@@ -302,3 +305,97 @@ def test_nested_trigger_keeps_app_root_files():
     assert paths[0] == "app/OrdersTrigger/__init__.py"
     assert {"app/host.json", "app/OrdersTrigger/function.json"} <= set(paths)
     assert "other_app/host.json" not in paths
+
+
+def test_repowise_index_hidden_from_agent_tools(tmp_path: Path):
+    (tmp_path / "host.json").write_text('{"app": "orders-func"}\n')
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "pages.md").write_text("orders-func indexed-page-text\n")
+    llm = _llm(
+        {"tool": "list_dir", "args": {"path": "."}},
+        {"tool": "grep", "args": {"term": "orders-func"}},
+        _final("host.json"),
+    )
+
+    result = locate(_func_resource(), tmp_path, NullGraph(), llm, INTENT)
+
+    assert [f.path for f in result.files] == ["host.json"]
+    assert ".repowise/" not in llm.received[1][-1].splitlines()
+    assert "indexed-page-text" not in _all_text(llm)
+    assert ".repowise" not in _all_text(llm)
+
+
+def test_grep_runtime_error_becomes_tool_error(monkeypatch):
+    from ai_service.locator import agent
+
+    def broken(*a, **k):
+        raise RuntimeError("ripgrep failed: /private/path detail")
+
+    llm = _llm({"tool": "grep", "args": {"term": "x"}}, _final("host.json"))
+    monkeypatch.setattr(agent, "_run", broken)
+
+    result = locate(_func_resource(), REPO, NullGraph(), llm, INTENT)
+
+    assert result.reason == "ok"
+    assert llm.received[1][-1].lower().startswith("error")
+
+
+def test_read_file_oserror_becomes_tool_error(monkeypatch):
+    real = Path.read_text
+
+    def flaky(self, *a, **k):
+        if self.name == "host.json":
+            raise OSError("disk gone")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", flaky)
+    llm = _llm({"tool": "read_file", "args": {"path": "host.json"}}, _final("host.json"))
+
+    result = locate(_func_resource(), REPO, NullGraph(), llm, INTENT)
+
+    assert result.reason == "ok"
+    assert llm.received[1][-1].lower().startswith("error")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read chmod 000 files")
+def test_unreadable_file_does_not_abort(tmp_path: Path):
+    (tmp_path / "host.json").write_text('{"app": "orders-func"}\n')
+    locked = tmp_path / "locked.py"
+    locked.write_text("orders-func\n")
+    locked.chmod(0)
+    llm = _llm({"tool": "grep", "args": {"term": "orders-func"}}, _final("host.json"))
+    try:
+        result = locate(_func_resource(), tmp_path, NullGraph(), llm, INTENT)
+    finally:
+        locked.chmod(0o644)
+
+    assert result.reason == "ok"
+    assert [f.path for f in result.files] == ["host.json"]
+    assert "host.json:1:" in llm.received[1][-1]
+
+
+def test_sensitive_config_never_reaches_llm(tmp_path: Path):
+    conn = "DefaultEndpointsProtocol=https;AccountKey=fake-not-real"
+    (tmp_path / "local.settings.json").write_text(
+        f'{{"Values": {{"APP": "orders-func", "AzureWebJobsStorage": "{conn}"}}}}\n'
+    )
+    (tmp_path / "function_app.py").write_text("APP = 'orders-func'\n")
+    llm = _llm(
+        {"tool": "read_file", "args": {"path": "local.settings.json"}},
+        {"tool": "grep", "args": {"term": "AccountKey"}},
+        {"tool": "grep", "args": {"term": "orders-func"}},
+        _final("local.settings.json", "function_app.py"),
+    )
+
+    result = locate(_func_resource(), tmp_path, NullGraph(), llm, INTENT)
+
+    by_path = {f.path: f for f in result.files}
+    settings = by_path["local.settings.json"]
+    anchors = [e for e in settings.evidence if e.kind == "anchor_match"]
+    assert [e.detail for e in anchors] == ["glob 'local.settings.json'"]
+    assert all(e.line is None for e in settings.evidence)
+    text = _all_text(llm)
+    assert conn not in text and "AccountKey=" not in text
+    assert llm.received[1][-1].lower().startswith("error")
+    assert llm.received[2][-1] == "no matches"
+    assert "local.settings.json:" not in llm.received[3][-1]
