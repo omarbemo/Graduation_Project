@@ -94,6 +94,8 @@ def main() -> None:
     ap.add_argument("--name", help="override the resource name (default sample: orders-func)")
     ap.add_argument("--repo", help="your own repo path (default: sample repo copy)")
     ap.add_argument("--intent", default="convert VM to Azure Functions")
+    ap.add_argument("--no-inferred", action="store_true",
+                    help="turn off the inferred search (name templates + LLM search) when the name is not found")
     a = ap.parse_args()
 
     if a.list_models:
@@ -125,7 +127,10 @@ def main() -> None:
         print("(no Repowise index -> anchor-only mode, graph_used=false)\n")
         graph = NullGraph()
 
-    result = locate(resource, repo, graph, make_llm(a.llm, a.model), a.intent)
+    result = locate(
+        resource, repo, graph, make_llm(a.llm, a.model), a.intent, allow_inferred=not a.no_inferred
+    )
+    print(f"(reason: {result.reason})")
     print(result.model_dump_json(indent=2))
     if tmp:
         shutil.rmtree(tmp)

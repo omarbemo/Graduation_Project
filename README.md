@@ -29,7 +29,7 @@ Check: `rg --version` must print a version. Without `rg`, every locate call fail
 git clone https://github.com/omarbemo/resource_locator.git
 cd resource_locator
 uv sync                 # creates .venv and installs app + dev dependencies
-uv run pytest -q        # expect: 115 passed, 1 deselected
+uv run pytest -q        # expect: 158 passed, 1 deselected
 ```
 
 The deselected test is the integration test, which needs a real Repowise index (see section 6).
@@ -42,7 +42,7 @@ uv run python scripts/demo.py
 
 This copies `tests/locator/fixtures/functions_app` to a temp folder, pretends the resource is a Function App named `orders-func`, and prints the result as JSON. It uses a fake LLM, so it runs offline and costs nothing.
 
-You should see `"reason": "ok"`, `.github/workflows/deploy.yml` ranked first, then `function_app.py` and `host.json`.
+The first lines show `(reason: ok)`, and the JSON has `"reason": "ok"`. You should see `.github/workflows/deploy.yml` ranked first, then `function_app.py` and `host.json`.
 
 Try a name that doesn't exist:
 
@@ -98,6 +98,7 @@ This path has not been tested yet.
 | `--repo <path>` | sample repo copy | run on your own folder |
 | `--name <name>` | from the resource | override the resource name |
 | `--intent "<text>"` | `convert VM to Azure Functions` | change intent passed to the agent |
+| `--no-inferred` | off (inferred search on) | skip the template and LLM search when the name is not found (see section 4) |
 
 To try it on any project of yours without Azure, put an invented resource name into a config, workflow or Terraform file, then run `--repo ~/path/to/project --name that-name`.
 
@@ -160,10 +161,11 @@ How the Azure type becomes a category, which decides the extra file globs:
 
 The locator can only find files that mention the resource. Its one hard requirement is that the **resource name appears in the repo**, in file contents or as a folder name.
 
-- **`no_anchor` with a real repo** usually means the name is built at deploy time and never written out in full. For example, Terraform with `name = "${var.prefix}-func"`, Bicep with `'${prefix}-func'`, or a name stored in a pipeline variable. Check with `rg -F '<resource-name>' ~/checkouts/<repo>`. If that finds nothing, the locator can't either. Use `--name` with the literal piece that does appear (for example the folder name `orders-func`) to test, and note the case for us: handling generated names is a known gap.
+- **Names built at deploy time** (Terraform `name = "${var.prefix}-func"`, Bicep `'${prefix}-func'`, ARM `concat`/`format`, GitHub Actions `${{ }}`) are handled by the inferred search. The locator matches the template against the resource name, and also returns the files that hold the variable values. The result then has `reason: "inferred"`. Check the evidence on those files, because inferred results are less certain than a literal name match.
+- **`no_anchor` with a real repo** now only happens when the literal name is absent, no name template matches, and the LLM search (section 4, step 3) also finds nothing it can justify. It also happens when the resource name is empty, or with `--no-inferred`. Check with `rg -F '<resource-name>' ~/checkouts/<repo>`. If that finds nothing and the name comes from a pipeline variable or another system, use `--name` with a literal piece that does appear (for example the folder name `orders-func`), and tell us: that is a case to add to the evaluation set.
 - **Too many files** usually means the resource group name or a tag value (both are search terms) appears all over the repo. Look at each file's `evidence` to see which term matched.
 - **Wrong repo or branch** is the most common reason for empty or odd results. Make sure the checkout is what deploys this resource.
-- **Real LLM vs fake.** The fake LLM returns every ranked candidate. A real model trims that list to the files it can justify, so compare both on the same resource.
+- **Real LLM vs fake.** The fake LLM returns every ranked candidate, and the LLM search finds nothing, so inferred results need a real model (except template matches, which are deterministic). A real model trims that list to the files it can justify, so compare both on the same resource.
 - **Score is a ranking, not a probability.** Name matches in IaC files and files near them rank highest.
 
 Please keep a note of every resource you try: the files that should have been found, and what the locator returned. Those notes are what we need to build the evaluation set (section 9, item 2).
@@ -176,6 +178,9 @@ Please keep a note of every resource you try: the files that should have been fo
 resource JSON ──► anchors ──► ripgrep search ──► graph expand ──► LLM agent ──► finalize ──► files + evidence
                  (names,      (deterministic,    (Repowise,       (read-only,
                   globs)       scored)            optional)        ≤25 steps)
+                                  │
+                      name not found? ──► name templates ──► LLM search (≤15 steps)
+                                          (deterministic)     (only if no template hit)
 ```
 
 The pipeline is a LangGraph `StateGraph` defined in `ai_service/locator/agent.py` (`locate()`).
@@ -184,11 +189,16 @@ The pipeline is a LangGraph `StateGraph` defined in `ai_service/locator/agent.py
    - search **terms**: the resource name, the resource group, and tag values longer than 3 characters;
    - file **globs** for its category (`function_app`, `app_service`, `virtual_machine`) plus IaC globs (`*.tf`, `*.bicep`, `azuredeploy*.json`, `.github/workflows/*.yml`).
 2. **Anchor search** (`search.py`). ripgrep finds term matches (+1.0 per term, with an extra bonus when the name appears in an IaC file) and glob matches (+0.5).
-   - **Hard rule:** if the resource *name* is not found anywhere (in file contents or a folder name), the result is `no_anchor` with zero files and the LLM is never called. Glob or tag hits alone are guesses.
-3. **Graph expand** (`graph.py`). If the repo has a Repowise index, we add the files that import, or are imported by, the top 10 candidates (+0.3 each). Without an index we skip this step and report `graph_used: false`.
-4. **Proximity** (in `agent.py`). In monorepos, files near a name hit get +1.0. Unrelated glob-only files are dropped when the name is clearly localised to one service folder.
-5. **Agent.** The LLM sees the top 40 candidates (paths, scores and short evidence labels, never file contents). It can call `read_file` (max 200 lines), `grep` and `list_dir`, all read-only and confined to the repo. It replies in plain JSON, one object per turn, and ends with `{"final": [{"path", "reason"}]}`.
-6. **Finalize.** If the agent kept files, those are the result, each with +1.0 and an `agent_read` evidence item. If it kept nothing or hit the 25-step cap, we return the ranked candidates (`reason: step_cap` in the cap case). At most 50 files are returned.
+   - **Hard rule:** glob or tag hits alone are guesses. If the resource *name* is not found anywhere (in file contents or a folder name), the locator does not run the normal agent on those guesses. It goes to the inferred search below instead.
+3. **Inferred search**, only when the literal name is not found (`templates.py` and `agent.py`). `locate(..., allow_inferred=False)` is off by default in the library. The API's `allow_inferred` field defaults to true, and `scripts/demo.py` turns it on unless you pass `--no-inferred`.
+   - **Name templates.** `find_name_templates` looks for IaC name templates that would produce the resource name: Terraform `"${var.prefix}-func"`, Bicep `'${prefix}-func'`, ARM `concat`/`format`, GitHub Actions `${{ }}`. Matching is case-insensitive and lines over 2000 characters are skipped. It also returns the files that hold the captured variable values (for example the `.tfvars` or parameters file). Evidence kind is `name_template`, and the result `reason` is `inferred`.
+   - **LLM search.** If no template matches, a bounded search runs (15 steps). The model first sees only file paths (plus retriever hits, if a `Retriever` is plugged in, see section 5). It reads files with the same read-only tools and may keep only files it read in this run, each with a reason. Evidence kind is `agent_inferred`, and the `reason` is `inferred`. If it keeps nothing, the result is `no_anchor`.
+   - If the LLM provider fails 3 times in a row, the loop stops and falls back to the ranked candidates. Only the exception type is logged.
+   - The LLM search is skipped when the resource name is empty.
+4. **Graph expand** (`graph.py`). If the repo has a Repowise index, we add the files that import, or are imported by, the top 10 candidates (+0.3 each). Without an index we skip this step and report `graph_used: false`.
+5. **Proximity** (in `agent.py`). In monorepos, files near a name hit get +1.0. Unrelated glob-only files are dropped when the name is clearly localised to one service folder.
+6. **Agent.** The LLM sees the top 40 candidates (paths, scores and short evidence labels, never file contents). It can call `read_file` (max 200 lines), `grep` and `list_dir`, all read-only and confined to the repo. It replies in plain JSON, one object per turn, and ends with `{"final": [{"path", "reason"}]}`.
+7. **Finalize.** If the agent kept files, those are the result, each with +1.0 and an `agent_read` evidence item. If it kept nothing or hit the 25-step cap, we return the ranked candidates (`reason: step_cap` in the cap case). At most 50 files are returned.
 
 ### Output
 
@@ -209,7 +219,7 @@ The pipeline is a LangGraph `StateGraph` defined in `ai_service/locator/agent.py
 }
 ```
 
-`reason` is one of `ok`, `no_anchor` or `step_cap`. Evidence `kind` is one of `anchor_match`, `graph_edge` or `agent_read`.
+`reason` is one of `ok`, `inferred`, `no_anchor` or `step_cap`. `inferred` means the name was not found literally, and the files come from a name template or the LLM search. Evidence `kind` is one of `anchor_match`, `graph_edge`, `agent_read`, `name_template` or `agent_inferred`.
 
 ### Safety rules
 
@@ -219,13 +229,14 @@ Customer code is sensitive, so these rules exist on purpose. Don't loosen them w
 - `local.settings.json` and `appsettings*.json` are never searched or read. They can still be returned on a file-name match alone.
 - Agent tools reject absolute paths, `..` and symlinked paths.
 - The Repowise subprocess gets an allowlisted environment, so no credentials leak into it.
-- `/locate` only accepts repos under `LOCATOR_REPO_ROOT`.
+- `/locate` and `/ask` only accept repos under `LOCATOR_REPO_ROOT`.
+- LLM provider errors are logged by exception type only, never the message.
 
 ---
 
 ## 5. Running the HTTP service
 
-The FastAPI app lives in `ai_service/main.py` (`create_app(llm=...)`). **The app does not build an LLM by itself.** The host service passes one in. Without one, `/locate` returns 503 "LLM not configured".
+The FastAPI app lives in `ai_service/main.py` (`create_app(llm=..., retriever=None)`). **The app does not build an LLM by itself.** The host service passes one in. Without one, `/locate` and `/ask` return 503 "LLM not configured".
 
 For local testing, create `server.py` in the project root (don't commit it):
 
@@ -261,23 +272,68 @@ curl -s -X POST localhost:8000/locate -H 'content-type: application/json' -d '{
 }'
 ```
 
+`/locate` also takes an optional `"allow_inferred"` (default `true`). Set it to `false` to get the old behaviour: no name hit means `no_anchor`, with no templates and no LLM search.
+
 The `resource` shape is our backend's resource JSON (see `tests/locator/fixtures/resource_func.json`). Required fields: `id`, `azureResourceId`, `name`, `type`, `category`, `resourceGroup`, `region`. `tags` and `properties` are optional. Other fields such as `metrics` are ignored.
 
 ### Endpoints
 
 | Endpoint | Body | Success | Errors |
 |----------|------|---------|--------|
-| `POST /locate` | `resource`, `repo_path`, `change_intent` | `LocatorResult` | 400 repo outside root, not a directory, or `LOCATOR_REPO_ROOT` unset · 422 bad resource · 503 no LLM or ripgrep failure |
+| `POST /locate` | `resource`, `repo_path`, `change_intent`, optional `allow_inferred` (default true) | `LocatorResult` | 400 repo outside root, not a directory, or `LOCATOR_REPO_ROOT` unset · 422 bad resource · 503 no LLM or ripgrep failure |
+| `POST /ask` | `repo_path`, `question` (1 to 2000 chars) | `{answer, sources, steps}` | 400 repo outside root, not a directory, or `LOCATOR_REPO_ROOT` unset · 422 empty or too long question · 503 no LLM |
 | `POST /review` | `repo_path`, `intent` | `{passed, findings, raw}` | 503 Critique disabled · 502 Critique failed |
 
 ### Environment variables
 
 | Variable | Used by | Meaning |
 |----------|---------|---------|
-| `LOCATOR_REPO_ROOT` | API | required; allowed parent folder for `repo_path` |
+| `LOCATOR_REPO_ROOT` | API (`/locate`, `/ask`, `/review`) | required; allowed parent folder for `repo_path` |
 | `LOCATOR_CRITIQUE_ENABLED` | `/review` | must be `1` to enable Critique (off by default, see section 7) |
 | `LOCATOR_CRITIQUE_BIN` | `/review` | optional path to the `critique` binary |
-| `GROQ_API_KEY` | `scripts/demo.py` only | read from `.env` |
+| `GROQ_API_KEY` | `scripts/demo.py` and `scripts/ask.py` only | read from `.env` |
+
+### Asking questions about a repo (`/ask`)
+
+`/ask` answers a free-form question about a repo. It uses the same read-only tools as the locator (`read_file`, `grep`, `list_dir`), plus `search` when a retriever is plugged in. It runs at most 15 steps, answers only from files it read in this run, and returns those files as `sources`.
+
+```bash
+curl -s -X POST localhost:8000/ask -H 'content-type: application/json' -d '{
+  "repo_path": "'"$HOME"'/checkouts/my-repo",
+  "question": "how is the orders function deployed?"
+}'
+# -> {"answer": "...", "sources": [{"path": ".github/workflows/deploy.yml", "start": 10, "end": 30}], "steps": 4}
+```
+
+If the model does not answer within the step limit, `answer` is a fixed "could not find an answer" message and `sources` lists the files it read.
+
+From the command line, without the server:
+
+```bash
+uv run python scripts/ask.py --repo tests/locator/fixtures/functions_app "what does this app do"
+uv run --with langchain-groq python scripts/ask.py --repo ~/checkouts/my-repo \
+  "where is the storage account configured?" --llm groq --model qwen/qwen3.8-27b
+```
+
+Flags: `--repo <path>` (required), `--llm fake|groq|ollama` (default `fake`), `--model <id>`. The fake LLM never answers, so the output is only a fallback message. Use a real model to see answers.
+
+### The Retriever hook
+
+A `Retriever` is how an external semantic search (the planned "mini rag" module, which lives outside this repo) can feed the locator. The protocol is in `ai_service/locator/retriever.py`:
+
+```python
+@dataclass
+class Hit:
+    path: str            # repo-relative
+    start: int | None = None
+    end: int | None = None
+    score: float = 0.0
+
+class Retriever(Protocol):
+    def search(self, repo: Path, query: str, k: int = 10) -> list[Hit]: ...
+```
+
+Pass it in with `create_app(llm=..., retriever=...)` or `locate(..., retriever=...)`. Retriever hits only seed the prompt of the inferred LLM search and the `search` tool of `/ask`. They never become results on their own: a file is returned only if the model reads it and keeps it with a reason. Hits are filtered first (they must resolve inside the repo, pass `is_readable`, and are deduplicated). If the retriever raises, the exception type is logged and the hits are skipped. No retriever implementation ships in this repo yet.
 
 ---
 
@@ -321,17 +377,21 @@ The output parser was written against a hand-made sample marked ASSUMED (`tests/
 
 ```
 ai_service/
-  main.py               FastAPI app factory: create_app(llm=...)
+  main.py               FastAPI app factory: create_app(llm=..., retriever=...)
   locator/
     models.py           ResourceContext, Evidence, FileCandidate, LocatorResult
     anchors.py          resource -> search terms + file globs
     safety.py           is_readable(): secret/binary/size/symlink filter
     search.py           ripgrep anchor search + scoring
     graph.py            RepoGraph protocol, NullGraph, RepowiseGraph (MCP over stdio)
-    agent.py            locate(): LangGraph pipeline, agent tools, ranking
+    agent.py            locate(): LangGraph pipeline, agent tools, ranking, inferred search
+    templates.py        find_name_templates(): IaC name templates (Terraform, Bicep, ARM, Actions)
+    retriever.py        Hit, Retriever protocol, filter_hits()
+    ask.py              ask(): read-only Q&A over a repo
     review.py           Critique wrapper
-    api.py              /locate and /review routes
-scripts/demo.py         try it locally with fake / Groq / Ollama models
+    api.py              /locate, /ask and /review routes
+scripts/demo.py         try the locator locally with fake / Groq / Ollama models
+scripts/ask.py          ask a question about a repo from the command line
 spikes/repowise_spike.md  research notes: Repowise + Critique
 tests/locator/          tests + fixture repos (functions_app, monorepo, nested_app)
 ```
@@ -347,7 +407,7 @@ Notes for working on the code:
 
 In priority order:
 
-1. **Handle LLM provider errors.** A provider error (like the gpt-oss `tool_use_failed`) currently crashes the run, and the API returns 500. It should count as a step, send a correction, and fall back to the ranked candidates. Small change in `agent_node`.
+1. **Write the mini-rag `Retriever` adapter.** The hook exists (section 5) but nothing implements it yet. The owner's mini-rag module should wrap its search in `search(repo, query, k) -> list[Hit]`.
 2. **Evaluate on real repos.** All tests use tiny fixtures, so we don't know real precision and recall yet. Build a labeled set (3–5 real IaC + app repos, about 20 resources with hand-picked correct files) and a `scripts/eval.py` that reports precision, recall and the `no_anchor` rate. Tune scoring from that.
 3. **Support native tool-calling.** Use `llm.bind_tools(...)` when the model supports it, and keep the plain-JSON protocol as a fallback for on-prem models.
 4. **Host integration.**
