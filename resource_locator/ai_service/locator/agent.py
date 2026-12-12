@@ -34,6 +34,9 @@ MAX_GREP_MATCHES = 50
 LINE_CHARS = 200
 EXPAND_TOP = 10
 GRAPH_SCORE = 0.3
+# Graph relations are stated from the source file's side ("function_app.py imports X").
+# Evidence sits on the neighbour, so it is worded from the neighbour's side.
+EDGE_WORDING = {"imports": "imported by", "imported_by": "imports"}
 PROXIMITY_BONUS = 1.0
 AGENT_SCORE = 1.0
 PROMPT_CANDIDATES = 40
@@ -479,7 +482,8 @@ def locate(
                         continue
                     if not is_readable(target):
                         continue
-                    edge = Evidence(kind="graph_edge", detail=f"{relation} {src}")
+                    wording = EDGE_WORDING.get(relation, f"linked ({relation}) to")
+                    edge = Evidence(kind="graph_edge", detail=f"{wording} {src}")
                     old = by_path.get(neighbor)
                     by_path[neighbor] = FileCandidate(
                         path=neighbor,

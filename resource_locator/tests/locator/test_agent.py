@@ -202,9 +202,20 @@ def test_graph_expansion_adds_edges():
     storage = by_path["helpers/storage.py"]
     assert storage.score == 0.3
     assert storage.evidence[0].kind == "graph_edge"
-    assert storage.evidence[0].detail == "imports function_app.py"
+    assert storage.evidence[0].detail == "imported by function_app.py"
     assert ".env" not in by_path
     assert len(graph.batches) == 1 and "function_app.py" in graph.batches[0]
+
+
+def test_graph_edge_wording_is_from_the_neighbours_side():
+    graph = StubGraph({"function_app.py": [
+        ("helpers/storage.py", "imported_by"), ("host.json", "calls"),
+    ]})
+    result = locate(_func_resource(), REPO, graph, _llm({"final": []}), INTENT)
+    by_path = {f.path: f for f in result.files}
+    details = [e.detail for e in by_path["helpers/storage.py"].evidence]
+    assert details == ["imports function_app.py"]
+    assert "linked (calls) to function_app.py" in [e.detail for e in by_path["host.json"].evidence]
 
 
 def test_graph_neighbors_outside_repo_rejected(tmp_path: Path):
