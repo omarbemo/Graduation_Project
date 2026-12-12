@@ -550,6 +550,24 @@ def test_search_keeps_read_file_with_reason():
     assert [(e.kind, e.detail) for e in ev] == [("agent_inferred", "name built from prefix var")]
 
 
+def test_search_keeps_the_models_order_not_alphabetical():
+    llm = _llm(
+        {"tool": "read_file", "args": {"path": "requirements.txt"}},
+        {"tool": "read_file", "args": {"path": "function_app.py"}},
+        {"tool": "read_file", "args": {"path": "host.json"}},
+        {"final": [
+            {"path": "requirements.txt", "reason": "most relevant"},
+            {"path": "host.json", "reason": "second"},
+            {"path": "function_app.py", "reason": "third"},
+        ]},
+    )
+
+    result = _search(llm)
+
+    assert [f.path for f in result.files] == ["requirements.txt", "host.json", "function_app.py"]
+    assert [f.score for f in result.files] == [1.02, 1.01, 1.0]
+
+
 def test_search_drops_unread_file():
     result = _search(_llm(_final("host.json")))
     assert result.reason == "no_anchor"

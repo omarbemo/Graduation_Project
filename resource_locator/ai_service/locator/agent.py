@@ -39,6 +39,9 @@ GRAPH_SCORE = 0.3
 EDGE_WORDING = {"imports": "imported by", "imported_by": "imports"}
 PROXIMITY_BONUS = 1.0
 AGENT_SCORE = 1.0
+# Inferred search: the model lists kept files most relevant first. A small step per
+# position keeps that order after sorting (otherwise equal scores sort by path).
+ORDER_STEP = 0.01
 PROMPT_CANDIDATES = 40
 MAX_RESULT_FILES = 50
 MAX_REASON_CHARS = 200
@@ -59,7 +62,8 @@ deploy this resource anyway (the name is probably built from a template, variabl
 parameters). Start from the listed files; use grep and list_dir to look further.
 Every file you keep needs a "reason" that quotes how the name is built or referenced
 (for example a name template plus the variable value). You may keep only files you have
-read with read_file. If you cannot justify any file, reply {"final": []}."""
+read with read_file. List the kept files most relevant first.
+If you cannot justify any file, reply {"final": []}."""
 
 CORRECTION = (
     'Your reply was not a valid JSON object. Reply with exactly one JSON object: '
@@ -539,6 +543,9 @@ def locate(
             found[path] = FileCandidate(path=path, score=AGENT_SCORE, evidence=[ev])
         if not found:
             return {"candidates": [], "reason": "no_anchor"}
+        last = len(found) - 1
+        for i, c in enumerate(found.values()):  # first kept ranks highest
+            c.score = round(AGENT_SCORE + ORDER_STEP * (last - i), 2)
         return {"candidates": _top(list(found.values())), "reason": "inferred"}
 
     def finalize_node(state: State) -> State:
