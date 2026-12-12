@@ -1,6 +1,6 @@
 """Ask a question about a repo (read-only).
 
-  uv run python scripts/ask.py --repo <path> "what does this app do" [--llm fake|groq|ollama] [--model id] [--rag]
+  uv run python scripts/ask.py --repo <path> "what does this app do" [--llm fake|groq|nvidia|ollama] [--model id] [--rag]
 """
 import argparse
 import os
@@ -19,7 +19,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("question")
     ap.add_argument("--repo", required=True)
-    ap.add_argument("--llm", choices=["fake", "groq", "ollama"], default="fake")
+    ap.add_argument("--llm", choices=["fake", "groq", "nvidia", "ollama"], default="fake")
     ap.add_argument("--model", help="model id for groq/ollama")
     ap.add_argument("--rag", action="store_true", help="use the Mini-RAG semantic retriever")
     a = ap.parse_args()

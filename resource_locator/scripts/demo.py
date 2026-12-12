@@ -50,7 +50,16 @@ def make_llm(kind: str, model: str | None = None):
                 f"{ROOT / '.env'} (no spaces, no quotes needed) and save the file."
             )
         from langchain_groq import ChatGroq  # reads GROQ_API_KEY
-        return ChatGroq(model=model or "qwen/qwen3.8-27b", temperature=0)
+        # max_retries: wait out Groq's per-minute token limit (429) instead of failing
+        return ChatGroq(model=model or "qwen/qwen3.8-27b", temperature=0, max_retries=6)
+    if kind == "nvidia":
+        if not os.environ.get("NVIDIA_API_KEY", "").strip():
+            raise SystemExit(
+                "NVIDIA_API_KEY is empty. Put NVIDIA_API_KEY=<your key> in "
+                f"{ROOT / '.env'} (no spaces, no quotes needed) and save the file."
+            )
+        from langchain_nvidia_ai_endpoints import ChatNVIDIA  # reads NVIDIA_API_KEY
+        return ChatNVIDIA(model=model or "nvidia/nemotron-3-ultra-550b-a55b", temperature=0)
     if kind == "ollama":
         from langchain_ollama import ChatOllama
         return ChatOllama(model=model or "llama3.1", temperature=0)
@@ -89,7 +98,7 @@ def load_resource(path: Path) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--llm", choices=["fake", "groq", "ollama"], default="fake")
+    ap.add_argument("--llm", choices=["fake", "groq", "nvidia", "ollama"], default="fake")
     ap.add_argument("--model", help="model id for groq/ollama")
     ap.add_argument("--list-models", action="store_true", help="groq: print model ids your key can use, then exit")
     ap.add_argument("--resource", help="resource JSON file: backend shape or `az resource show` output")

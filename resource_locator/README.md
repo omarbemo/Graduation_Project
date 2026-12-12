@@ -76,8 +76,26 @@ Model notes from testing:
 - `qwen/qwen3.8-27b` works.
 - `openai/gpt-oss-120b` and `gpt-oss-20b` fail with `tool_use_failed`. They try native tool calls, which our plain-text protocol doesn't use (see section 9).
 - The script's default Groq model is `qwen/qwen3.8-27b`. Pass `--model` to use another one from `--list-models`.
+- The free tier allows only 7,000 input tokens per minute on `qwen/qwen3.8-27b`. Long files (for example notebooks) go over it and Groq answers `413 Request too large`. `LOCATOR_MAX_PROMPT_TOKENS` (section 5) keeps each call smaller, and the script waits out `429` rate limits, but a long file can still need more room than that allows. Use Option B for those.
 
-### Option B: Ollama (local, no key, nothing leaves your machine)
+### Option B: NVIDIA API catalog (hosted, larger limits)
+
+1. Create a key at https://build.nvidia.com (it starts with `nvapi-`).
+2. Put it in `.env` on the line `NVIDIA_API_KEY=` (see `.env.example`). Same rules as the Groq key.
+3. Run:
+   ```bash
+   uv run --with langchain-nvidia-ai-endpoints python scripts/demo.py --llm nvidia
+   uv run --with langchain-nvidia-ai-endpoints python scripts/ask.py --repo <folder> --llm nvidia "your question"
+   ```
+
+Model notes from testing (December 2026; NVIDIA retires models often, so list the current ones with `curl -H "Authorization: Bearer $NVIDIA_API_KEY" https://integrate.api.nvidia.com/v1/models`):
+- The default is `nvidia/nemotron-3-ultra-550b-a55b`. It follows the JSON protocol and answered a test question about a notebook correctly, with sources. It takes about 15 s per reply.
+- `z-ai/glm-5.3-flash` also follows the protocol.
+- `mistralai/mistral-large-4-1t-a52b` does not work: it puts its reply in a reasoning field and leaves the content empty.
+- Older ids such as `meta/llama-3.3-70b-instruct` and the NVIDIA-hosted `openai/gpt-oss-120b` are retired (`410 Gone`).
+
+### Option C: Ollama (local, no key, nothing leaves your machine)
+
 
 ```bash
 brew install ollama && ollama serve &   # or install the desktop app
@@ -91,7 +109,7 @@ This path has not been tested yet.
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--llm fake\|groq\|ollama` | `fake` | which model |
+| `--llm fake\|groq\|nvidia\|ollama` | `fake` | which model |
 | `--model <id>` | per provider | model id |
 | `--list-models` | | Groq only: print model ids and exit |
 | `--resource <file.json>` | sample Function App | resource JSON: our backend shape or raw `az resource show` output |
@@ -292,6 +310,7 @@ The `resource` shape is our backend's resource JSON (see `tests/locator/fixtures
 | `LOCATOR_CRITIQUE_ENABLED` | `/review` | must be `1` to enable Critique (off by default, see section 7) |
 | `LOCATOR_CRITIQUE_BIN` | `/review` | optional path to the `critique` binary |
 | `GROQ_API_KEY` | `scripts/demo.py` and `scripts/ask.py` only | read from `.env` |
+| `LOCATOR_MAX_PROMPT_TOKENS` | `/locate`, `/ask`, `scripts/*` | optional cap on input tokens per model call (estimated at 3 characters per token). Older tool output is replaced by a short note, oldest first, and the newest one is cut if still too big. Set it for small rate limits, for example `3500` on Groq's free tier (7000 input tokens per minute). Unset means no cap |
 | `LOCATOR_RAG` | API, `scripts/*` | `1` turns on the Mini-RAG semantic retriever (off by default, see section 6b) |
 | `LOCATOR_RAG_INDEX_DIR` | Mini-RAG | index folder, default `~/.cache/ai_service_locator/rag` |
 | `LOCATOR_RAG_EMBEDDER` | Mini-RAG | `onnx` (default, local) or `cohere` |
@@ -320,7 +339,9 @@ uv run --with langchain-groq python scripts/ask.py --repo ~/checkouts/my-repo \
   "where is the storage account configured?" --llm groq --model qwen/qwen3.8-27b
 ```
 
-Flags: `--repo <path>` (required), `--llm fake|groq|ollama` (default `fake`), `--model <id>`. The fake LLM never answers, so the output is only a fallback message. Use a real model to see answers.
+Flags: `--repo <path>` (required), `--llm fake|groq|nvidia|ollama` (default `fake`), `--model <id>`, `--rag`. The fake LLM never answers, so the output is only a fallback message. Use a real model to see answers.
+
+The model must read at least one file with `read_file` before it may answer. An answer given before any read is refused and the model is told to read first, so it cannot answer from memory. A search result alone does not count as reading.
 
 ### The Retriever hook
 
@@ -365,7 +386,7 @@ See `spikes/repowise_spike.md` for the details we found while evaluating it.
 
 ## 6b. Optional: semantic search with Mini-RAG
 
-When a resource name is not found literally, the inferred search can be seeded with files found by meaning instead of by text. This uses the owner's Mini-RAG module (a sibling folder, `../Mini-RAG`, branch `feature/repo-index`) as a `Retriever`. It only suggests files to the LLM. It never adds results on its own (see section 5).
+When a resource name is not found literally, the inferred search can be seeded with files found by meaning instead of by text. This uses the owner's Mini-RAG module (the sibling folder `../Mini-RAG` in this repository) as a `Retriever`. It only suggests files to the LLM. It never adds results on its own (see section 5).
 
 ### Install
 
