@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any, TypedDict
@@ -205,6 +206,52 @@ def _valid_final(value: Any) -> list[dict]:
     ]
 
 
+TRIMMED = "[earlier tool output removed to fit the model's input limit; read it again if needed]"
+CUT = "\n[cut to fit the model's input limit; read a smaller range]"
+CHARS_PER_TOKEN = 3  # conservative: code and JSON tokenize densely
+MESSAGE_OVERHEAD = 4
+
+
+def _tokens(message: BaseMessage) -> int:
+    return len(str(message.content)) // CHARS_PER_TOKEN + MESSAGE_OVERHEAD
+
+
+def prompt_budget() -> int | None:
+    """LOCATOR_MAX_PROMPT_TOKENS: input-token cap per model call (unset or invalid = no cap)."""
+    try:
+        value = int(os.environ.get("LOCATOR_MAX_PROMPT_TOKENS", ""))
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+def fit_budget(messages: list[BaseMessage], max_tokens: int | None) -> list[BaseMessage]:
+    """Return a copy of messages that fits max_tokens (estimated).
+
+    The system prompt, the first request and the newest message are kept. Older tool
+    outputs (HumanMessages after the first) are replaced, oldest first, by a short
+    marker. If that is not enough, the newest message is cut to fit.
+    """
+    if max_tokens is None or sum(_tokens(m) for m in messages) <= max_tokens:
+        return list(messages)
+    out = list(messages)
+    total = sum(_tokens(m) for m in out)
+    for i in range(2, len(out) - 1):
+        if total <= max_tokens:
+            break
+        m = out[i]
+        if isinstance(m, HumanMessage) and len(str(m.content)) > len(TRIMMED):
+            total -= _tokens(m)
+            out[i] = HumanMessage(TRIMMED)
+            total += _tokens(out[i])
+    if total > max_tokens and out:
+        last = out[-1]
+        room = max_tokens - (total - _tokens(last)) - MESSAGE_OVERHEAD - len(CUT) // CHARS_PER_TOKEN - 1
+        text = str(last.content)[: max(room, 0) * CHARS_PER_TOKEN] + CUT
+        out[-1] = type(last)(text)
+    return out
+
+
 def invoke_guarded(
     llm: BaseChatModel, messages: list[BaseMessage], errors: int, correction: str = CORRECTION
 ) -> tuple[Any, int]:
@@ -214,9 +261,13 @@ def invoke_guarded(
     `correction` is appended to messages. Only the exception type is logged.
     """
     try:
-        reply = llm.invoke(messages)
+        reply = llm.invoke(fit_budget(messages, prompt_budget()))
     except Exception as exc:  # noqa: BLE001 - any provider failure is non-fatal
         log.warning("LLM call failed: %s", type(exc).__name__)
+        messages.append(HumanMessage(correction))
+        return None, errors + 1
+    if not str(reply.content).strip():  # e.g. a reasoning model that put nothing in content
+        log.warning("LLM returned an empty reply")
         messages.append(HumanMessage(correction))
         return None, errors + 1
     return reply, 0

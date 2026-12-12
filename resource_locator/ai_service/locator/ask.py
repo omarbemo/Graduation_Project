@@ -25,6 +25,10 @@ ASK_CORRECTION = (
     'Your reply was not a valid JSON object. Reply with exactly one JSON object: '
     '{"tool": ..., "args": {...}} or {"answer": "<text>", "sources": [{"path": ..., "start": ..., "end": ...}]}.'
 )
+READ_FIRST = (
+    "You have not read any file yet. Use read_file on the files that show the answer, "
+    "then answer only from what you read."
+)
 FALLBACK_ANSWER = "I could not find an answer within the step limit."
 
 PROTOCOL = """You answer questions about a code repository. You are read-only.
@@ -110,6 +114,8 @@ def ask(
         parsed = _parse(text)
         if parsed is None:
             messages.append(HumanMessage(ASK_CORRECTION))
+        elif "answer" in parsed and not reads:
+            messages.append(HumanMessage(READ_FIRST))  # no answers from memory
         elif "answer" in parsed:
             answer = str(parsed["answer"]).strip()[:MAX_ANSWER_CHARS]
             return AskResult(answer=answer, sources=_sources(repo, parsed.get("sources"), reads), steps=steps)

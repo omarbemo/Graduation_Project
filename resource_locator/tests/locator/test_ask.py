@@ -59,7 +59,7 @@ def test_unread_source_dropped():
 
 
 def test_answer_capped():
-    result = ask(REPO, "q", _llm(_answer(text="x" * 5000)))
+    result = ask(REPO, "q", _llm(_read("host.json"), _answer(text="x" * 5000)))
     assert len(result.answer) == ask_mod.MAX_ANSWER_CHARS
 
 
@@ -117,9 +117,9 @@ def test_step_cap_fallback_keeps_reads():
 
 
 def test_unparseable_reply_gets_correction_and_counts():
-    llm = _llm("not json at all", _answer())
+    llm = _llm("not json at all", _read("host.json"), _answer())
     result = ask(REPO, "q", llm)
-    assert result.steps == 2
+    assert result.steps == 3
     assert llm.received[1][-1] == ASK_CORRECTION
     assert '"answer"' in ASK_CORRECTION and '"final"' not in ASK_CORRECTION
 
@@ -146,10 +146,10 @@ def test_provider_error_appends_ask_correction():
                 raise RuntimeError("boom")
             return super()._call(messages, *args, **kwargs)
 
-    llm = FlakyLLM(responses=[json.dumps(_answer())], received=[])
+    llm = FlakyLLM(responses=[json.dumps(_read("host.json")), json.dumps(_answer())], received=[])
     result = ask(REPO, "q", llm)
     assert llm.received[0][-1] == ASK_CORRECTION
-    assert result.steps == 2
+    assert result.steps == 3
 
 
 def test_dot_slash_cited_path_kept_and_bool_lines_dropped():
@@ -159,3 +159,26 @@ def test_dot_slash_cited_path_kept_and_bool_lines_dropped():
     )
     result = ask(REPO, "q", llm)
     assert [(s.path, s.start, s.end) for s in result.sources] == [("function_app.py", None, 3)]
+
+
+def test_answer_before_any_read_is_refused():
+    llm = _llm(_answer(text="made up"), _read("function_app.py"), _answer("function_app.py"))
+    result = ask(REPO, "q", llm)
+    assert llm.received[1][-1] == ask_mod.READ_FIRST
+    assert result.answer == "It saves blobs."
+    assert result.steps == 3
+
+
+def test_answer_never_backed_by_a_read_falls_back():
+    llm = _llm(_answer(text="made up"))
+    result = ask(REPO, "q", llm, max_steps=3)
+    assert result.answer == FALLBACK_ANSWER
+    assert result.sources == []
+
+
+def test_search_alone_does_not_count_as_reading(tmp_path: Path):
+    (tmp_path / "a.py").write_text("x\n")
+    llm = _llm({"tool": "search", "args": {"query": "q"}}, _answer("a.py"), _read("a.py"), _answer("a.py"))
+    result = ask(tmp_path, "q", llm, retriever=StubRetriever([Hit("a.py", 1, 1)]))
+    assert llm.received[2][-1] == ask_mod.READ_FIRST
+    assert [s.path for s in result.sources] == ["a.py"]

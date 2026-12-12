@@ -9,6 +9,7 @@ import os
 import pytest
 
 os.environ.pop("LOCATOR_RAG", None)
+os.environ.pop("LOCATOR_MAX_PROMPT_TOKENS", None)  # a shell budget must not trim test prompts
 
 from ai_service.locator import mini_rag_retriever as _mrr  # noqa: E402
 
