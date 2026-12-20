@@ -1,0 +1,31 @@
+{
+  "currency": "USD",
+  "currentMonthlyCost": 140.16,
+  "proposedMonthlyCost": 70.08,
+  "monthlySaving": 70.08,
+  "annualSaving": 840.96,
+  "changes": [
+    {
+      "azureResourceId": "/subscriptions/12345678-1234-1234-1234-123456789012/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/web-vm-01",
+      "name": "web-vm-01",
+      "field": "vmSize",
+      "before": "Standard_D4s_v5",
+      "after": "Standard_D2s_v5",
+      "reason": "CPU averaged 20% and peaked at 30% over 3 hours. With the same workload and linear scaling, the observed peak would use about 60% of 2 vCPUs instead of 30% of 4.",
+      "currentHourlyRate": 0.192,
+      "proposedHourlyRate": 0.096,
+      "currentMonthlyCost": 140.16,
+      "proposedMonthlyCost": 70.08,
+      "monthlySaving": 70.08,
+      "annualSaving": 840.96,
+      "references": [
+        {
+          "source": "resize_guidance.md, passage 1",
+          "text": "Before a production VM resize, compare peak CPU and memory demand with the target capacity. Replay a typical busy period and check latency and disk throughput. Keep the original size available for rollback."
+        }
+      ]
+    }
+  ],
+  "basis": "Illustrative East US Linux compute bill for 730 hours. The estimate multiplies the current cost by the proposed hourly rate divided by the current rate. Runtime and discounts are assumed unchanged.",
+  "caution": "The short CPU sample cannot establish production capacity. Check memory, disk throughput and latency over a representative traffic cycle before resizing."
+}
