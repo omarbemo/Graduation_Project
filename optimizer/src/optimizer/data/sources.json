@@ -1,0 +1,17 @@
+[
+  {
+    "id": "vm-well-architected",
+    "url": "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/virtual-machines",
+    "tags": ["vm"]
+  },
+  {
+    "id": "advisor-resize",
+    "url": "https://learn.microsoft.com/en-us/azure/advisor/advisor-cost-recommendations",
+    "tags": ["vm"]
+  },
+  {
+    "id": "cost-components",
+    "url": "https://learn.microsoft.com/en-us/azure/well-architected/cost-optimization/optimize-component-costs",
+    "tags": ["vm"]
+  }
+]
