@@ -137,6 +137,42 @@ def test_no_line_gives_away_the_subscription(world, capsys):
     assert SUBSCRIPTION not in capsys.readouterr().out
 
 
+def test_the_line_drops_control_characters(world, capsys):
+    world.llm = Scripted(responses=[KEEP])
+    name = "web\x1b[31m-vm\x07\u200b\n01"
+    assert world.run(world.input(vm_payload(name=name))) == 0
+    assert "web[31m-vm 01: keep\n" in capsys.readouterr().out
+
+
+def test_a_control_character_cannot_bring_the_subscription_back(world, capsys):
+    world.llm = Scripted(responses=[KEEP])
+    name = f"vm-{SUBSCRIPTION[:4]}\u200b{SUBSCRIPTION[4:]}"
+    assert world.run(world.input(vm_payload(name=name))) == 0
+    shown = capsys.readouterr().out
+    assert SUBSCRIPTION not in shown and "(hidden): keep" in shown
+
+
+MISSING_RG = "ripgrep (rg) is not installed, so related files cannot be searched.\n"
+
+
+@pytest.mark.parametrize("repo, installed, said", [
+    (".", False, True), (".", True, False), (None, False, False)])
+def test_missing_ripgrep_is_said_before_the_first_model_call(
+        world, capsys, monkeypatch, repo, installed, said):
+    said_by_then = []
+
+    class Watching(Scripted):
+        def _call(self, messages, *args, **kwargs):
+            said_by_then.append(capsys.readouterr().err)
+            return super()._call(messages, *args, **kwargs)
+
+    world.llm = Watching(responses=[KEEP])
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/bin/rg" if installed else None)
+    assert world.run(world.input(vm_payload(repoPath=repo))) == 0
+    assert said_by_then == [MISSING_RG if said else ""]
+    assert capsys.readouterr().err == ""
+
+
 # --- setup problems ---
 
 @pytest.mark.parametrize("text", [None, "{", "[]", '{"resources": [{"name": "x"}]}'])

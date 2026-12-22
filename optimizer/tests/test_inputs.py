@@ -365,3 +365,57 @@ def test_a_file_that_is_not_there(tmp_path):
 def test_values_of_the_wrong_kind_do_not_crash(read):
     assert "size" in read(vm_payload(vmSize=["x"], properties={})).unsupported
     assert read(with_metrics({"name": ["x"]}, CPU, MEMORY)).missing == []
+
+
+@pytest.mark.parametrize("region", ["East US", "EastUS", "EASTUS", " east\tus "])
+def test_the_region_is_read_as_the_price_service_writes_it(read, region):
+    assert read(vm_payload(region=region)).region == "eastus"
+
+
+def dated(cpu, start, end):
+    """An entry whose window is given as it stands."""
+    entry = window([metric("Percentage CPU", p95=cpu), MEMORY])
+    entry["window"] = {"from": start, "to": end}
+    return entry
+
+
+OLDER = dated(11, "2026-11-01T00:00:00Z", "2026-11-08T00:00:00Z")
+NEWER = dated(22, "2026-12-07T00:00:00Z", "2026-12-14T00:00:00Z")
+
+
+@pytest.mark.parametrize("entries", [[OLDER, NEWER], [NEWER, OLDER]],
+                         ids=["older first", "newer first"])
+def test_of_two_windows_of_equal_length_the_newer_one_wins(read, entries):
+    payload = vm_payload()
+    payload["metrics"] = entries
+    assert read(payload).load.cpu_p95 == 22
+
+
+def test_a_window_without_a_time_zone_can_be_compared(read):
+    payload = vm_payload()
+    payload["metrics"] = [dated(11, "2026-11-01T00:00:00", "2026-11-08T00:00:00"), NEWER]
+    assert read(payload).load.cpu_p95 == 22
+
+
+@pytest.mark.parametrize("bad", [("soon", "later"),
+                                 ("2026-12-20T00:00:00Z", "2026-12-19T00:00:00Z")])
+def test_a_window_that_cannot_be_read_never_wins(read, bad):
+    payload = vm_payload()
+    payload["metrics"] = [dated(99, *bad),
+                          dated(18, "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z")]
+    item = read(payload)
+    assert str(item.first_day) == "2026-12-07"
+
+
+def test_the_days_of_the_used_window_are_kept(read):
+    payload = vm_payload()
+    payload["metrics"] = [OLDER, NEWER]
+    item = read(payload)
+    assert (str(item.first_day), str(item.last_day)) == ("2026-12-07", "2026-12-14")
+
+
+def test_without_a_window_there_are_no_days(read):
+    payload = vm_payload()
+    del payload["metrics"]
+    item = read(payload)
+    assert (item.first_day, item.last_day) == (None, None)

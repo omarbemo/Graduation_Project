@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from builders import FAILS, Scripted, vm
+from builders import FAILS, VM_ID, Scripted, vm
 from mini_rag.doc_index import Passage
 from optimizer.graph import Deps, build_graph, review_all
 from optimizer.models import CodeFiles, FileRef
@@ -128,7 +128,8 @@ def test_three_bad_answers_need_a_person():
 def test_a_call_without_an_answer_is_one_of_the_three(nothing):
     result, llm, _ = review(None, nothing, nothing, nothing, GOOD)
     assert result.outcome == "needs_review" and len(llm.seen) == 3
-    assert result.problems == [GAVE_UP, "The model gave no answer."]
+    why = " (ConnectionError)" if nothing == FAILS else ""
+    assert result.problems == [GAVE_UP, f"The model gave no answer{why}."]
     # Our correction, not the locator's, and only one for each failed call.
     sent = llm.seen[1]
     assert len(sent) == len(llm.seen[0]) + 1
@@ -139,7 +140,7 @@ def test_one_failure_does_not_stop_the_others(caplog):
     broken = vm(id="vm-a", region="nowhere")
     function_app = vm(id="vm-b", load=None, unsupported="virtual machines only")
     deps, _, _ = make(GOOD)
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.DEBUG):
         run = review_all([broken, function_app, vm(id="vm-c")], deps)
     assert [r.outcome for r in run.results] == ["needs_review", "needs_review", "modify"]
     assert run.monthly_saving == 70.08
@@ -221,3 +222,25 @@ def test_a_review_that_breaks_keeps_the_count_of_calls():
     deps, _, _ = make(BAD, GOOD)
     [result] = review_all([vm()], replace(deps, find_files=broken)).results
     assert result.outcome == "needs_review" and result.calls == 2
+
+
+def test_no_price_for_the_current_size_needs_a_person_and_says_why():
+    deps, llm, _ = make()
+    searched = []
+    deps.search = searched.append
+    [result] = review_all([vm(vm_size="Standard_D8s_v5")], deps).results
+    assert result.outcome == "needs_review"
+    assert result.problems == ["no price for Standard_D8s_v5 in eastus"]
+    assert searched == [] and llm.seen == [] and result.calls == 0
+
+
+@pytest.mark.parametrize("item_id, shown", [("vm-a", "vm-a"), (VM_ID, "(hidden)")])
+def test_a_broken_review_logs_no_name_and_only_a_safe_id(caplog, item_id, shown):
+    broken = vm(id=item_id, name="customer-name", region="nowhere")
+    with caplog.at_level(logging.DEBUG):
+        review(broken)
+    [error] = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert error.getMessage() == f"review of resource {shown} failed: RuntimeError"
+    assert not error.exc_info
+    [trace] = [r for r in caplog.records if r.exc_info]
+    assert trace.levelno == logging.DEBUG

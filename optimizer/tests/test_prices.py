@@ -73,3 +73,18 @@ def test_no_price_raises_lookup_error(fake_api):
     fake_api([])
     with pytest.raises(LookupError, match="Standard_X"):
         vm_hourly("Standard_X", "eastus", False, "USD")
+
+
+@pytest.mark.parametrize("windows, price", [(False, 0.19), (True, 0.38)])
+def test_only_valid_prices_of_the_asked_system_count(fake_api, windows, price):
+    linux, win = "Virtual Machines Dsv5 Series", "Virtual Machines Dsv5 Series Windows"
+    ignored = [
+        other
+        for product in (linux, win)
+        for other in (item(0.01, product=product.replace("Virtual Machines", "Cloud Services")),
+                      item(0.02, product=product, sku="D4s v5 Spot"),
+                      item(0.03, product=product, sku="D4s v5 Low Priority"),
+                      {**item(0.04, product=product), "type": "DevTestConsumption"})]
+    fake_api([item(0.20), item(0.40, product=win), *ignored,
+              item(0.19), item(0.38, product=win)])
+    assert vm_hourly("Standard_D4s_v5", "eastus", windows, "USD") == price

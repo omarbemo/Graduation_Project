@@ -1,12 +1,12 @@
 """The report is read back from the finished PDF, as a person would see it."""
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pymupdf
 import pytest
 
-from builders import vm
+from builders import VM_ID, vm
 from optimizer.calculator import vm_options
 from optimizer.models import CitedReason, CodeFiles, FileRef, ReviewResult, RunResult
 from optimizer.report import write_json, write_pdf
@@ -195,8 +195,8 @@ def test_what_was_not_checked(pdf_text):
     text = pdf_text(run_of(changed(vm(network=100))))
     assert ("unknown, so the stricter limits were used for whatever a size has less of "
             "(40% CPU, 60% memory, 40% network).") in " ".join(text.split())
-    text = pdf_text(run_of(changed(vm(network=100, user_facing=False),
-                                   files=CodeFiles(status="none"))))
+    text = pdf_text(run_of(kept(vm(network=100, user_facing=False),
+                                files=CodeFiles(status="none"))))
     assert "Not checked" not in text
 
 
@@ -336,3 +336,40 @@ def test_mixed_signs_are_called_net(pdf_text):
     dearer.chosen.saving = -10
     assert "NET MONTHLY SAVING" in pdf_text(run_of(changed(), dearer))
     assert "NET" not in pdf_text(run_of(changed(), changed(vm(id="2"))))
+
+
+def test_a_smaller_size_is_said_to_allow_less_disk(pdf_text):
+    assert ("The disks: a smaller size allows fewer data disks and less disk speed. "
+            "Check both before you resize.") in pdf_text(run_of(changed()))
+
+
+@pytest.mark.parametrize("target", ["Standard_D4as_v5", "Standard_D8s_v5"])
+def test_a_size_that_is_not_smaller_may_still_allow_less_disk(target, pdf_text):
+    result = changed()
+    chosen = result.chosen.model_copy(update={
+        "target": target, "vcpus": 8 if "D8" in target else 4})
+    result.options.append(chosen)
+    result.chosen = chosen
+    text = pdf_text(run_of(result))
+    assert ("The disks: another size may allow fewer data disks and less disk speed. "
+            "Check both before you resize.") in text
+    assert "a smaller size allows" not in text
+
+
+@pytest.mark.parametrize("result", [kept(), undecided()], ids=["keep", "needs a person"])
+def test_disks_are_not_mentioned_without_a_change(result, pdf_text):
+    assert "The disks" not in pdf_text(run_of(result))
+
+
+def test_the_subscription_in_a_name_or_id_is_not_printed(pdf_text):
+    secret = VM_ID.split("/")[2]
+    text = pdf_text(run_of(changed(vm(name=f"vm-{secret}", id=VM_ID)),
+                           kept(vm(name="calm", id=secret))))
+    assert secret not in text and "/subscriptions/" not in text
+    assert text.count("(hidden)") == 4      # overview, heading and two IDs
+    assert "calm" in text
+
+
+def test_the_days_the_data_covers_are_printed(pdf_text):
+    item = vm(first_day=date(2026, 12, 7), last_day=date(2026, 12, 14))
+    assert "7 days of data, 2026-12-07 to 2026-12-14" in pdf_text(run_of(changed(item)))

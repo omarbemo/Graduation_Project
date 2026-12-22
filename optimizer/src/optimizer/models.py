@@ -1,5 +1,5 @@
 """Data types shared by the workflow steps."""
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -27,6 +27,8 @@ class ReviewItem(BaseModel):
     monthly_cost: float | None = None      # None: no usable bill
     currency: str = "USD"
     hours_of_data: float = 0
+    first_day: date | None = None          # of the window that was used
+    last_day: date | None = None
     load: VmLoad | None = None
     missing: list[str] = []                # why the data is not enough
     unsupported: str | None = None         # why this version cannot review it

@@ -371,3 +371,20 @@ def test_resource_fields_hide_the_subscription(field, value):
     text = prompt(vm(azure_resource_id=resource_id, **{field: value}))
     assert f"{field.capitalize()}: hidden\n" in text
     assert SUBSCRIPTION not in text.lower() and "/subscriptions/" not in text.lower()
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
+@pytest.mark.parametrize("quote", ["Before that, you can", "t resize a running VM"])
+def test_quote_must_not_stop_at_an_apostrophe(quote, apostrophe):
+    text = f"Before that, you can{apostrophe}t resize a running VM."
+    d = decision(passage_id="waf-vm#9", quote=quote)
+    [problem] = check_decision(d, options, [passage("waf-vm#9", text)], prompt())
+    assert "not in passage" in problem
+
+
+@pytest.mark.parametrize("quote", ["you can't resize a running VM",
+                                   "Check the size of the VM's"])
+def test_quote_may_hold_a_whole_word_with_an_apostrophe(quote):
+    text = "Check the size of the VM's disks, as you can't resize a running VM."
+    d = decision(passage_id="waf-vm#9", quote=quote)
+    assert check_decision(d, options, [passage("waf-vm#9", text)], prompt()) == []

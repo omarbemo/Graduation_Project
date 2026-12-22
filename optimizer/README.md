@@ -103,7 +103,8 @@ One JSON file. [`examples/vms.json`](examples/vms.json) is a full example.
 
 **`resources[]`** needs `id`, `azureResourceId`, `name`, `type`, `region` and the VM size
 (`vmSize`, or `properties.hardwareProfile.vmSize`; without a size the VM is reported as
-"needs a person"). These fields are optional, and they change the advice:
+"needs a person"). The `region` may be written as `eastus`, `East US` or `EastUS`: white
+space and letter case do not matter. These fields are optional, and they change the advice:
 
 | Optional field | What it does | Without it |
 |----------------|--------------|------------|
@@ -170,7 +171,9 @@ With `--llm nvidia` or `--llm groq`, this is sent to that company's service:
   matched each file with the line number, and **the code the locator's model reads**. The
   search words are the resource name, the **resource group name** and tag values, so the
   resource group name can be sent. Matched lines of code are sent only when the model
-  searches the code itself.
+  searches the code itself. One exception: when the name is found only through a name
+  template (such as `"${var.prefix}-vm"`), up to 100 characters of that evidence, with the
+  template in it, are sent before the model reads anything.
 
 The Azure resource ID and the subscription ID are not put into the requests. But an ID
 written inside your own files can be sent with the code. **For customer code, use a local
@@ -184,6 +187,11 @@ computer and contains the full Azure resource IDs.
 - **A quote is checked for being real, not for being the right one.** A real sentence can
   be about another kind of VM. A quote can even start after a "Don't". **A person must
   read the quotes** before acting.
+- **A real figure can be used for the wrong point.** The code checks that every figure in
+  a reason was given to the model, not that it is used for what it measures. **Read the
+  reasons.**
+- **Disks are not checked.** Another size can allow fewer data disks and less disk speed.
+  Check both before you resize.
 - **One run at a time**: two runs would open the same document index.
 - `LOCATOR_MAX_PROMPT_TOKENS` makes only the file search smaller, not the decision.
 - Groq's free tier allows 7,000 input tokens per minute on the default model. One

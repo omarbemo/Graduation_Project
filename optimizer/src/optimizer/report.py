@@ -16,6 +16,7 @@ from reportlab.platypus import (CondPageBreak, KeepTogether, Paragraph, SimpleDo
                                 Spacer, Table, TableStyle)
 
 from optimizer.calculator import LABELS, STRICT
+from optimizer.decision import printable
 from optimizer.inputs import VM_TYPE
 from optimizer.models import Option, ReviewResult, RunResult
 
@@ -62,7 +63,8 @@ def write_pdf(run: RunResult, path: Path) -> None:
 def _check_figures(run: RunResult) -> None:
     for result in run.results:
         if result.chosen and result.chosen not in result.options:
-            raise ValueError(f"{result.item.name}: the chosen option is not among the options")
+            name = printable(result.item, result.item.name)
+            raise ValueError(f"{name}: the chosen option is not among the options")
     total = sum(r.chosen.saving for r in run.results if r.chosen and r.outcome in CHANGES)
     if round(total, 2) != round(run.monthly_saving, 2):
         raise ValueError(f"the total saving {run.monthly_saving} is not the sum "
@@ -168,7 +170,7 @@ def _overview(run: RunResult) -> list:
         return []
     rows = [["Resource", "Outcome", "Monthly change"]]
     for result in run.results:
-        name = _safe(result.item.name)
+        name = _safe(printable(result.item, result.item.name))
         if len(name) > NAME_CUT:
             name = name[:NAME_CUT - 3] + "..."
         outcome = OUTCOMES[result.outcome]
@@ -197,12 +199,15 @@ def _resource(result: ReviewResult, currency: str) -> list:
     about = [kind, item.region, item.vm_size]
     if not item.unsupported:                        # its metrics were never read
         days = round(item.hours_of_data / 24, 1)
-        about.append(f"{days:g} day{'' if days == 1 else 's'} of data")
-    about.append(f"ID {item.id}")                   # names can look alike once made safe
+        said = f"{days:g} day{'' if days == 1 else 's'} of data"
+        if item.first_day:
+            said += f", {item.first_day} to {item.last_day}"
+        about.append(said)
+    about.append(f"ID {printable(item, item.id)}")  # names can look alike once made safe
     colour = GREEN if result.outcome in (*CHANGES, "keep") else RED
     story = [
         CondPageBreak(200), Spacer(1, 18),
-        _p(item.name, 18, bold=True, keepWithNext=True),
+        _p(printable(item, item.name), 18, bold=True, keepWithNext=True),
         _p("    /    ".join(a for a in about if a), 9, GREY, keepWithNext=True),
         _p(OUTCOMES[result.outcome], 14, colour, True, spaceBefore=6, keepWithNext=True),
         *_warning(result)]
@@ -336,6 +341,11 @@ def _not_checked(result: ReviewResult) -> list:
         lines.append(f"{network[0].upper()}{network[1:]}.")
     elif item.load and item.load.network_p95_mbps is None:
         lines.append("Network: no data.")
+    if result.chosen and result.outcome in CHANGES:
+        smaller = result.chosen.vcpus < _keep_of(result).vcpus
+        lines.append(f"The disks: {'a smaller' if smaller else 'another'} size "
+                     f"{'allows' if smaller else 'may allow'} fewer data disks and less "
+                     "disk speed. Check both before you resize.")
     if files and files.status in ("no_repo", "failed"):
         lines.append(f"The code: {files.note or 'it could not be searched'}.")
     elif not files and result.outcome in CHANGES:

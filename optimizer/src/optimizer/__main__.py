@@ -6,8 +6,10 @@ cannot be written, with exit code 2 and a message that says what is wrong.
 """
 import argparse
 import re
+import shutil
 import sys
 import tempfile
+import unicodedata
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -18,7 +20,7 @@ from langchain_core.language_models import BaseChatModel
 
 from mini_rag.doc_index import DocIndex
 from optimizer.code_files import find_files
-from optimizer.decision import names_subscription
+from optimizer.decision import printable
 from optimizer.evaluate import check_names, load_examples, measure
 from optimizer.graph import Deps, review_all
 from optimizer.inputs import load_request
@@ -135,6 +137,9 @@ def _prepare(args: argparse.Namespace, items: list[ReviewItem]) -> Deps:
     llm = _model(args.llm, args.model)
     index = _index()
     _check_prices(items)
+    if any(item.repo_path for item in items) and not shutil.which("rg"):
+        print("ripgrep (rg) is not installed, so related files cannot be searched.",
+              file=sys.stderr)
     return Deps(llm=llm, hourly=vm_hourly, search=partial(search_for, index),
                 find_files=partial(find_files, llm=llm))
 
@@ -202,14 +207,18 @@ def _check_prices(items: list[ReviewItem]) -> None:
         raise CommandError(f"cannot get prices from prices.azure.com ({error}); "
                            "check the network and run again") from error
     except LookupError:
-        pass                            # only this size has none; its review says so
+        pass        # no price for this size in this region; the VM's review says so
 
 
 # --- what is shown ---
 
 def _line(result: ReviewResult, currency: str) -> str:
     item = result.item
-    name = "(name hidden)" if names_subscription(item, item.name) else " ".join(item.name.split())
+    # Control characters could drive the terminal. They are dropped before the check,
+    # so that dropping them cannot put a hidden ID back together.
+    name = "".join(c for c in " ".join(item.name.split())
+                   if not unicodedata.category(c).startswith("C"))
+    name = printable(item, name)
     line = f"{name}: {result.outcome}"
     chosen = result.chosen
     if not chosen or chosen.action == "keep":

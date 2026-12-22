@@ -109,6 +109,11 @@ def names_subscription(item: ReviewItem, text: str) -> bool:
     return any(secret in text.lower() for secret in hidden)
 
 
+def printable(item: ReviewItem, text: str) -> str:
+    """A name or ID as it may be shown to people and written to the log."""
+    return "(hidden)" if names_subscription(item, text) else text
+
+
 def _option(option: Option, currency: str) -> str:
     money = "saving" if option.saving >= 0 else "extra cost"
     expected = ", ".join(
@@ -208,8 +213,9 @@ def plain_quote(text: str) -> str:
 
 def _is_in(quote: str, passage: str) -> bool:
     """Whole words and numbers only: "suitable" is not a quote of "unsuitable"."""
-    pattern = (r"(?<![\w-])(?<!\d[.,])" + re.escape(quote.casefold())
-               + r"(?![\w-])(?![.,]\d)")
+    # An apostrophe joins too: "you can" is not a quote of "you can't".
+    pattern = (r"(?<![\w-])(?<!\w')(?<!\d[.,])" + re.escape(quote.casefold())
+               + r"(?![\w-])(?!'\w)(?![.,]\d)")
     return re.search(pattern, _without_marks(_plain(passage)).casefold()) is not None
 
 

@@ -11,7 +11,7 @@ from ai_service.locator.mini_rag_retriever import build_retriever_from_env
 from ai_service.locator.models import FileCandidate, LocatorResult, ResourceContext
 from langchain_core.language_models import BaseChatModel
 
-from optimizer.decision import names_subscription
+from optimizer.decision import names_subscription, printable
 from optimizer.models import CodeFiles, FileRef, ReviewItem
 
 log = logging.getLogger(__name__)
@@ -33,7 +33,9 @@ def find_files(item: ReviewItem, change: str, llm: BaseChatModel) -> CodeFiles:
                                   "contains the subscription ID")
         return _code_files(_locate(item, change, llm))
     except Exception as error:
-        log.exception("could not search the files of %s", item.name)
+        log.error("could not search the files of resource %s: %s",
+                  printable(item, item.id), type(error).__name__)
+        log.debug("where it failed", exc_info=True)
         return CodeFiles(status="failed",
                          note=f"the files could not be searched ({type(error).__name__})")
 
@@ -50,9 +52,14 @@ def _locate(item: ReviewItem, change: str, llm: BaseChatModel) -> LocatorResult:
 def _for_locator(item: ReviewItem) -> dict:
     """A copy of the backend's resource with what the locator insists on filled in."""
     resource = dict(item.raw)
-    resource["category"] = resource.get("category") or "virtual_machine"
-    group = re.search(r"/resourceGroups/([^/]+)", item.azure_resource_id, re.IGNORECASE)
-    resource["resourceGroup"] = resource.get("resourceGroup") or (group[1] if group else "")
+    # The locator puts the category into its prompt and searches for the group.
+    category = " ".join(str(resource.get("category") or "").split())
+    if not category or names_subscription(item, category):
+        category = "virtual_machine"
+    resource["category"] = category
+    found = re.search(r"/resourceGroups/([^/]+)", item.azure_resource_id, re.IGNORECASE)
+    group = str(resource.get("resourceGroup") or (found[1] if found else ""))
+    resource["resourceGroup"] = "" if names_subscription(item, group) else group
     tags = resource.get("tags")
     # The locator shows the model the tag values it searched for.
     resource["tags"] = {

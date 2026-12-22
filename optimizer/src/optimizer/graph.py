@@ -1,7 +1,7 @@
 """The workflow: one LangGraph graph reviews one resource, a loop runs them all.
 
     check_data ─ no data or unsupported ──────────────► finish
-    calculate_options
+    calculate_options ─ no price for the current size ─► finish
     search_documents ─ nothing found ─────────────────► finish
     decide ◄─┐
     check_decision ─ invalid, calls left ─┘
@@ -22,8 +22,8 @@ from langgraph.graph.state import CompiledStateGraph
 
 from mini_rag.doc_index import Passage
 from optimizer.calculator import HourlyPrice, vm_options
-from optimizer.decision import (check_decision, correction, plain_quote, read_reply,
-                                start_messages)
+from optimizer.decision import (check_decision, correction, plain_quote, printable,
+                                read_reply, start_messages)
 from optimizer.models import (CitedReason, CodeFiles, Decision, Option, Outcome, Reason,
                               ReviewItem, ReviewResult, RunResult)
 
@@ -56,6 +56,7 @@ class State(TypedDict, total=False):
     prompt_text: str                # the first request: the only source of figures
     calls: int
     reply: str                      # the last answer; empty when there was none
+    failure: str                    # the type of the last call's error; empty when none
     decision: Decision              # set only once it has passed the checks
     outcome: Outcome                # set by whichever step settles it
     problems: list[str]
@@ -76,7 +77,8 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
     graph.add_edge(START, "check_data")
     graph.add_conditional_edges("check_data", _after_check_data,
                                 ["calculate_options", "finish"])
-    graph.add_edge("calculate_options", "search_documents")
+    graph.add_conditional_edges("calculate_options", _after_options,
+                                ["search_documents", "finish"])
     graph.add_conditional_edges("search_documents", _after_search, ["decide", "finish"])
     graph.add_edge("decide", "check_decision")
     graph.add_conditional_edges("check_decision", _after_check,
@@ -105,7 +107,10 @@ def _review(graph: CompiledStateGraph, item: ReviewItem) -> ReviewResult:
             pass
         return state["result"]
     except Exception as error:
-        log.exception("review of %s failed", item.name)
+        # No name, and no error text above debug level: either can be private.
+        log.error("review of resource %s failed: %s",
+                  printable(item, item.id), type(error).__name__)
+        log.debug("where it failed", exc_info=True)
         return ReviewResult(
             item=item, outcome="needs_review", options=state.get("options", []),
             calls=state.get("calls", 0),
@@ -124,7 +129,10 @@ def _check_data(state: State) -> State:
 
 
 def _calculate_options(deps: Deps, state: State) -> State:
-    return {"options": vm_options(state["item"], deps.hourly)}
+    try:
+        return {"options": vm_options(state["item"], deps.hourly)}
+    except LookupError as error:            # no price for the current size; says which
+        return {"outcome": "needs_review", "problems": [str(error)]}
 
 
 def _search_documents(deps: Deps, state: State) -> State:
@@ -142,12 +150,13 @@ def _decide(deps: Deps, state: State) -> State:
     The whole prompt is sent: a cut one could lose the passages that argue against
     a change. A model that cannot take it gives no answer.
     """
+    reply, failure = "", ""
     try:
         reply = str(deps.llm.invoke(state["messages"]).content)
     except Exception as error:
-        log.warning("model call failed: %s", type(error).__name__)
-        reply = ""
-    return {"reply": reply, "calls": state["calls"] + 1}
+        failure = type(error).__name__      # never its text, which may repeat a key
+        log.warning("model call failed: %s", failure)
+    return {"reply": reply, "failure": failure, "calls": state["calls"] + 1}
 
 
 def _check_answer(state: State) -> State:
@@ -162,6 +171,9 @@ def _check_answer(state: State) -> State:
     if not problems:
         return {"outcome": decision.action, "decision": decision, "problems": []}
     if state["calls"] >= MAX_CALLS:
+        # For the reader only; the model is not told what went wrong with the call.
+        if state["failure"]:
+            problems = [f"{NO_ANSWER.rstrip('.')} ({state['failure']})."]
         return {"outcome": "needs_review", "problems": [GAVE_UP, *problems]}
     bad_answer = [AIMessage(state["reply"])] if answered else []
     return {"messages": [*state["messages"], *bad_answer,
@@ -202,6 +214,10 @@ def _cite(reason: Reason, passage: Passage) -> CitedReason:
 
 def _after_check_data(state: State) -> str:
     return "finish" if "outcome" in state else "calculate_options"
+
+
+def _after_options(state: State) -> str:
+    return "finish" if "outcome" in state else "search_documents"
 
 
 def _after_search(state: State) -> str:

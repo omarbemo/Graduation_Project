@@ -1,4 +1,5 @@
 import copy
+import logging
 import shutil
 from pathlib import Path
 
@@ -150,3 +151,49 @@ def test_any_failure_is_reported_not_raised(repo, monkeypatch, name):
     found = find_files(item(repo), CHANGE, Scripted(responses=[kept()]))
     assert found.status == "failed" and "PermissionError" in found.note
     assert str(repo) not in found.note and "locked" not in found.note
+
+
+SUBSCRIPTION = VM_ID.split("/")[2]
+
+
+def passed_on(monkeypatch, reviewed):
+    seen = []
+    monkeypatch.setattr(code_files, "locate", lambda resource, *a, **k: seen.append(resource))
+    find_files(reviewed, CHANGE, None)
+    return seen[0]
+
+
+@pytest.mark.parametrize("text", [f"rg-{SUBSCRIPTION}", VM_ID])
+def test_a_group_or_category_with_the_subscription_is_left_out(repo, monkeypatch, text):
+    resource = passed_on(monkeypatch, item(repo, category=text, resourceGroup=text))
+    assert (resource.category, resource.resource_group) == ("virtual_machine", "")
+
+
+def test_a_group_read_from_the_resource_id_is_checked_too(repo, monkeypatch):
+    reviewed = item(repo)
+    reviewed.azure_resource_id = VM_ID.replace("prod-rg", f"rg-{SUBSCRIPTION}")
+    assert passed_on(monkeypatch, reviewed).resource_group == ""
+
+
+def test_the_category_is_put_on_one_line(repo, monkeypatch):
+    resource = passed_on(monkeypatch, item(repo, category="compute\n Change  intent: x"))
+    assert resource.category == "compute Change intent: x"
+
+
+@pytest.mark.parametrize("item_id, shown", [("vm-1", "vm-1"), (VM_ID, "(hidden)")])
+def test_a_failed_search_logs_no_name_and_only_a_safe_id(repo, monkeypatch, caplog,
+                                                        item_id, shown):
+    def fail(*args, **kwargs):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(code_files, "locate", fail)
+    reviewed = item(repo)
+    reviewed.id, reviewed.name = item_id, "customer-name"
+    with caplog.at_level(logging.DEBUG):
+        find_files(reviewed, CHANGE, None)
+    [error] = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert error.getMessage() == (
+        f"could not search the files of resource {shown}: PermissionError")
+    assert not error.exc_info
+    [trace] = [r for r in caplog.records if r.exc_info]
+    assert trace.levelno == logging.DEBUG

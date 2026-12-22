@@ -5,7 +5,7 @@ base advice on them.
 """
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from optimizer.models import ReviewItem, VmLoad
@@ -92,7 +92,9 @@ def _read_resource(resource: dict, folder: Path) -> ReviewItem:
 
     return ReviewItem(
         id=fields["id"], name=fields["name"], type=fields["type"],
-        region=fields["region"], azure_resource_id=fields["azureResourceId"],
+        # "East US" is written "eastus" by the price service, which knows no other form.
+        region="".join(fields["region"].split()).lower(),
+        azure_resource_id=fields["azureResourceId"],
         vm_size=size,
         windows=windows, own_windows_license=own_license, notes=notes,
         user_facing=user_facing if isinstance(user_facing, bool) else None,
@@ -171,20 +173,37 @@ def _is_about(entry: dict, item: ReviewItem) -> bool:
             or _same(entry.get("resourceId"), item.id))
 
 
-def _hours(entry: dict) -> float:
-    """Length of the entry's time window; 0 when it cannot be read."""
+def _window(entry: dict) -> tuple[datetime, datetime] | None:
+    """The entry's time window, or None when it cannot be read."""
     window = _dict(entry.get("window"))
     try:
         start, end = (datetime.fromisoformat(window[key]) for key in ("from", "to"))
-        return max((end - start).total_seconds() / 3600, 0)
+        return (start, end) if start <= end else None
     except (KeyError, TypeError, ValueError):
-        return 0
+        return None
+
+
+def _hours(window: tuple[datetime, datetime] | None) -> float:
+    return (window[1] - window[0]).total_seconds() / 3600 if window else 0
+
+
+def _rank(entry: dict) -> tuple:
+    """Which entry to use: a readable window, then the longest, then the newest."""
+    window = _window(entry)
+    if window is None:
+        return (False,)
+    end = window[1]
+    # A time without a zone is taken as UTC, so that all ends can be compared.
+    return True, _hours(window), end if end.tzinfo else end.replace(tzinfo=timezone.utc)
 
 
 def _check_metrics(item: ReviewItem, entries: list[dict]) -> None:
     """Fill in the load, or say why the data is not enough."""
-    entry = max(entries, key=_hours, default={})
-    item.hours_of_data = _hours(entry)
+    entry = max(entries, key=_rank, default={})
+    window = _window(entry)
+    item.hours_of_data = _hours(window)
+    if window:
+        item.first_day, item.last_day = (moment.date() for moment in window)
     if item.hours_of_data < MIN_HOURS:
         item.missing.append(
             f"{int(item.hours_of_data)} hours of data, at least 7 days needed")
