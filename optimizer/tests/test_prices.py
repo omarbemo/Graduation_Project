@@ -1,7 +1,7 @@
 import pytest
 
 from optimizer import prices
-from optimizer.prices import query_prices, vm_hourly
+from optimizer.prices import FunctionPrices, function_prices, query_prices, vm_hourly
 
 
 @pytest.fixture(autouse=True)
@@ -88,3 +88,39 @@ def test_only_valid_prices_of_the_asked_system_count(fake_api, windows, price):
     fake_api([item(0.20), item(0.40, product=win), *ignored,
               item(0.19), item(0.38, product=win)])
     assert vm_hourly("Standard_D4s_v5", "eastus", windows, "USD") == price
+
+
+def meter(name, price, unit, sku="On Demand", product="Flex Consumption"):
+    return {"retailPrice": price, "meterName": name, "unitOfMeasure": unit,
+            "skuName": sku, "productName": product, "type": "Consumption"}
+
+
+# Shaped like the real reply for eastus. A price of 0 is the free monthly amount.
+FLEX = [
+    meter("On Demand Execution Time", 0.0, "1 GB Second"),
+    meter("On Demand Execution Time", 0.000026, "1 GB Second"),
+    meter("On Demand Total Executions", 0.0, "10"),
+    meter("On Demand Total Executions", 0.000004, "10"),
+    meter("Always Ready Execution Time", 0.000016, "1 GB Second", sku="Always Ready"),
+    meter("Always Ready Total Executions", 0.000009, "10", sku="Always Ready"),
+    meter("Always Ready Baseline", 0.000004, "1 GB Second", sku="Always Ready"),
+    meter("Standard Execution Time", 0.000016, "1 GB Second", sku="Standard",
+          product="Functions"),
+    meter("Standard Total Executions", 0.000002, "10", sku="Standard", product="Functions"),
+]
+
+
+def test_function_prices_are_for_one_gb_second_and_one_execution(fake_api):
+    fake_api(FLEX)
+    assert function_prices("eastus", "USD") == FunctionPrices(0.000026, 0.0000004)
+
+
+@pytest.mark.parametrize("rows", [
+    [],
+    [row for row in FLEX if row["meterName"] != "On Demand Total Executions"],
+    [row for row in FLEX if not row["retailPrice"]],
+])
+def test_a_missing_function_meter_raises_lookup_error(fake_api, rows):
+    fake_api(rows)
+    with pytest.raises(LookupError, match="nowhere"):
+        function_prices("nowhere", "USD")

@@ -1,12 +1,20 @@
 """Live Azure retail prices (no API key needed)."""
 import re
 import time
+from dataclasses import dataclass
 from functools import lru_cache
 
 import requests
 
 API = "https://prices.azure.com/api/retail/prices"
 HOURS_PER_MONTH = 730
+
+
+@dataclass(frozen=True)
+class FunctionPrices:
+    """Flex Consumption, on demand."""
+    gb_second: float
+    execution: float                       # one execution
 
 
 @lru_cache(maxsize=256)
@@ -45,3 +53,28 @@ def vm_hourly(size: str, region: str, windows: bool, currency: str) -> float:
     if not matches:
         raise LookupError(f"No pay-as-you-go price for {size} in {region}")
     return min(matches)
+
+
+# From `function_unit_price` of the estimator on the Migration branch, Flex only.
+def function_prices(region: str, currency: str) -> FunctionPrices:
+    """What running a function costs. Raises LookupError when a price is missing."""
+    items = query_prices(
+        f"serviceName eq 'Functions' and armRegionName eq '{region}'", currency)
+
+    def unit_price(meter: str) -> float:
+        found = []
+        for i in items:
+            # A price of 0 is the free monthly amount, which the caller subtracts.
+            if (i["productName"] != "Flex Consumption" or i["skuName"] != "On Demand"
+                    or meter not in i["meterName"] or i["retailPrice"] <= 0):
+                continue
+            # The price is for "10" or "1 GB Second" at a time.
+            number, scale = re.match(r"\s*([\d.]+)\s*([KM]?)", i["unitOfMeasure"]).groups()
+            units = float(number) * {"": 1, "K": 1e3, "M": 1e6}[scale]
+            found.append(round(i["retailPrice"] / units, 12))     # no float dust
+        if not found:
+            raise LookupError(f"No '{meter}' price for Flex Consumption in {region}")
+        return max(found)
+
+    return FunctionPrices(gb_second=unit_price("Execution Time"),
+                          execution=unit_price("Total Executions"))
