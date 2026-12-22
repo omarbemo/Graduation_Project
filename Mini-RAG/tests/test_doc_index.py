@@ -148,6 +148,33 @@ def test_inline_backticks_do_not_open_a_code_block():
     assert [c.heading for c in chunks] == ["A", "B"]
 
 
+def test_code_block_opened_on_a_list_item_line():
+    code = "1. ```bash\n   # list the VMs\n   az vm list\n   ```"
+    chunks = chunk_markdown(f"## A\n{code}\n\n## B\nbody\n## C\nmore")
+    assert [(c.heading, c.text) for c in chunks] == [("A", code), ("B", "body"), ("C", "more")]
+
+
+def test_list_item_line_does_not_close_a_code_block():
+    code = "```\n- ```\n# inside\n```"
+    chunks = chunk_markdown(f"## A\n{code}\n## B\nb")
+    assert [(c.heading, c.text) for c in chunks] == [("A", code), ("B", "b")]
+
+
+def test_indented_first_row_stays_within_the_limit():
+    header = "| a | b |\n|---|---|\n"
+    chunks = chunk_markdown(header + "  |" + "x" * 50, max_chars=40)
+    assert [c.text for c in chunks] == [
+        header + "  |" + "x" * 17,
+        header + "x" * 18,
+        header + "x" * 15,
+    ]
+
+
+def test_divider_at_the_top_is_not_front_matter():
+    chunks = chunk_markdown("---\n\n## A\nkept?\n\n---\n\nmore")
+    assert [(c.heading, c.text) for c in chunks] == [("", "---"), ("A", "kept?\n\n---\n\nmore")]
+
+
 def test_long_block_is_split_at_sentence_ends():
     sentences = [f"Sentence number {i} is here." for i in range(50)]
     chunks = chunk_markdown(" ".join(sentences), max_chars=120)

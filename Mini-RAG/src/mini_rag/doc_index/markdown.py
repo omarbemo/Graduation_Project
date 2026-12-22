@@ -11,11 +11,15 @@ from typing import Iterator, NamedTuple
 # Raise this when the same page would be cut differently: saved indexes then rebuild.
 SPLITTER_VERSION = 1
 
-_FRONT_MATTER = re.compile(r"\A---[ \t]*\n.*?^---[ \t]*$\n?", re.MULTILINE | re.DOTALL)
+# A `---` with a blank line under it is a divider, not the start of front matter.
+_FRONT_MATTER = re.compile(
+    r"\A---[ \t]*\n(?=[ \t]*\S).*?^---[ \t]*$\n?", re.MULTILINE | re.DOTALL
+)
 _HEADING = re.compile(r" {0,3}(#{1,6})(?:\s+|$)(.*)")
 _CLOSING_HASHES = re.compile(r"(?:^|\s+)#+\s*$")
-# Backticks later in the line make it inline code, not the start of a code block.
-_FENCE = re.compile(r"\s*(`{3,}(?=[^`]*$)|~{3,})")
+# A block may open on a list item's line ("1. ```bash"). Backticks later in the line
+# make it inline code, not the start of a code block.
+_FENCE = re.compile(r"\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)?(`{3,}(?=[^`]*$)|~{3,})")
 _LIST_ITEM = re.compile(r"(\s*)(?:[-*+]|\d{1,9}[.)])\s")
 _TABLE_RULE = re.compile(r"\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
 # Where a long block may be cut: after a sentence (not after a list number such as
@@ -152,7 +156,7 @@ def _paragraph_end(lines: list, i: int) -> int:
 def _list_item_end(lines: list, i: int) -> int:
     """An item takes its nested items and indented paragraphs with it."""
     indent = len(_LIST_ITEM.match(lines[i].text)[1])
-    fence = ""
+    fence = _fence_after(lines[i].text, "")
     end = i + 1
     after_blank = False
     for j in range(i + 1, len(lines)):
@@ -183,13 +187,17 @@ def _units(text: str, block: list, max_chars: int) -> Iterator[_Unit]:
     head_start, head_end = _span(block[:2])
     rows = block[2:]
     header = text[head_start : rows[0].start] if rows else ""
+    indent = len(rows[0].text) - len(rows[0].text.lstrip()) if rows else 0
     # A huge header is not repeated: it would leave no room for the rows.
-    repeat = header if len(header) <= max_chars // 2 else ""
-    units = [
-        _Unit(start, end, repeat)
-        for row in rows
-        for start, end in _fit(text, *_span([row]), max_chars - len(repeat))
-    ]
+    fits = len(header) <= max_chars // 2 and len(header) + indent < max_chars
+    repeat = header if fits else ""
+    units = []
+    for n, row in enumerate(rows):
+        start, end = _span([row])
+        room = max_chars - len(repeat)
+        if n == 0 and repeat:  # units[0] puts the indent back, so it takes room too
+            start, room = start + indent, room - indent
+        units += [_Unit(s, e, repeat) for s, e in _fit(text, start, end, room)]
     if repeat and units:
         units[0] = _Unit(head_start, units[0].end)  # never a header without a row under it
     else:
