@@ -1,6 +1,6 @@
 # Design: resource optimizer workflow
 
-Date: 2026-12-22. Status: draft for approval.
+Date: 2026-12-22. Status: approved 2026-12-22, with the build order below.
 Readers: the AI team (two people), and whoever builds it.
 
 ## Intent
@@ -37,6 +37,14 @@ This project joins them into one workflow and adds the missing part, the decisio
 - Too little data still produces a confident recommendation.
 - One failing resource stops the whole run.
 - Secrets or subscription IDs reach the model.
+
+## Build order
+
+Each step works on its own and is measured before the next one starts. Each gets its own plan.
+
+1. **VMs only, from input to PDF,** with no extra model questions (approach 1 below). Includes the example set and the count of correct decisions.
+2. **Extra questions** (approach 3). Kept only if the count improves.
+3. **Moves and Function apps:** VM to Functions with the code check, then Function app changes and moves back to a VM.
 
 ## Approaches considered
 
@@ -95,7 +103,7 @@ What each type needs, over at least 7 days:
 | VM | CPU p95, memory p99 | outbound network p95 |
 | Function app | number of executions, execution units | memory |
 
-Statistics are per time sample. For a Function app, the total is `avg × sampleCount`, and the p95 sample gives the busy load. A Flex Consumption app also needs its instance memory size in `properties`. If memory arrives as free bytes instead of a percentage, it is converted using the VM size table.
+Statistics are per time sample. For a Function app, the total is `avg × sampleCount`, and the p95 sample gives the busy load. A Flex Consumption app also needs its instance memory size in `properties`. Azure reports *available* memory (`Available Memory Percentage` or `Available Memory Bytes`), so the busiest moment is its lowest value: used = 100 minus the p1 of available memory, or minus the minimum when p1 is missing. Bytes are converted using the VM size table.
 
 Seven days is Azure Advisor's default window. Missing required data gives `insufficient_data`, and the model is not called. If network data is missing, the report says the network was not checked. If the cost is missing, the public list price for 730 hours is used and labelled as such.
 
@@ -125,8 +133,13 @@ Rules:
   | User-facing | 40% or lower | 60% or lower |
   | Not user-facing | 80% or lower | 80% or lower |
 
+  These limits apply to anything the change makes smaller. CPU, memory or network that stays the same or grows only has to stay at 80% or lower. Otherwise a normal VM at 50% CPU could never switch to a cheaper size with the same capacity.
+
+  Larger sizes are offered only when the VM is under pressure now: CPU p95 or memory p99 above 80%.
+
   When `userFacing` is not given, the stricter row applies and the report says so.
 - **Estimates are ranges.** VM to Functions is estimated from CPU, so the high cost is the headline figure. A smaller Function memory size also has less CPU, so runs may take longer; that is a range too.
+- **Temporary disk:** a Windows VM can only be resized between sizes that both have, or both lack, a local temporary disk. Linux has no such limit, but the report mentions the difference.
 - Only compute is priced. Disks, IP addresses, storage, monitoring and migration work are listed as "not included".
 
 ### What happens to the friend's code
@@ -168,6 +181,7 @@ Code rejects the answer unless:
 1. The option exists, matches the outcome, and fits the limits. `keep` is always allowed.
 2. There is at least one reason, also for `keep`, and each quote appears in a passage given to the model in this run.
 3. For a change, at least one quote comes from a document for this resource type or this move.
+4. Every number in the model's own text also appears in what it was given.
 
 If the documents argue against a cheaper option, the documents win. This is an instruction to the model; code can check that a quote is real, but not that it was understood correctly. That is why the quotes are printed in the report for a person to read.
 
@@ -236,7 +250,7 @@ Mini-RAG/           one addition: the document index
 ## Testing
 
 - **Automatic tests** use a scripted model, fixed prices and tiny documents. No network and no real models. They cover every path in the diagram, each rejection rule, all four kinds of change, and one failing resource among good ones.
-- **Example set:** at least six sample resources with the outcome we expect: a VM to shrink, a VM to keep, a VM to move, a VM whose move is blocked by its code, a Function app to move to a VM, and one with 3 hours of data. A command runs them on the real model and reports how many match. That number is useful for the graduation report.
+- **Example set:** at least seven sample resources with the outcome we expect: a VM to shrink, a VM to keep, a VM to move, a VM whose move is blocked by its code, a Function app to move to a VM, one with 3 hours of data, and one where the documents argue against the cheapest option. A command runs them on the real model and reports how many match. That number is useful for the graduation report.
 
 ## Done when
 
