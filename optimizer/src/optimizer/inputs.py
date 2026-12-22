@@ -238,9 +238,10 @@ def _network_mbps(item: ReviewItem, found: dict) -> float | None:
         if samples < MIN_SAMPLES:
             why = f"only {samples:g} samples, at least {MIN_SAMPLES} needed"
         else:
-            # Rounded down to a real interval: gaps in the data would otherwise give
-            # a longer one, and make the traffic look lower than it was.
-            apart = item.hours_of_data * 3600 / samples
+            # N samples span at least N - 1 intervals. Rounded down to a real interval:
+            # gaps in the data would otherwise give a longer one, and make the traffic
+            # look lower than it was.
+            apart = item.hours_of_data * 3600 / (samples - 1)
             seconds = max((i for i in INTERVALS if i <= apart), default=None)
             if seconds is None:
                 why = "samples are less than a minute apart"

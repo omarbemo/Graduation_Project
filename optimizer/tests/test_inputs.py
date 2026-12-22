@@ -187,6 +187,14 @@ def test_network_rate_with_a_5_minute_interval(read):
     assert round(vm.load.network_p95_mbps, 1) == 16.7
 
 
+@pytest.mark.parametrize("end", ["2026-12-07T23:00:00.000Z",     # 167 hours, first to last sample
+                                 "2026-12-07T23:59:55.000Z"])    # 5 seconds short of 168
+def test_a_slightly_short_window_does_not_double_the_rate(read, end):
+    payload = with_metrics(CPU, MEMORY, metric("Network Out Total", p95=7_500_000_000))
+    payload["metrics"][0]["window"]["to"] = end
+    assert round(read(payload).load.network_p95_mbps, 1) == 16.7
+
+
 @pytest.mark.parametrize("samples, p95, why", [
     (83, 100, "only 83 samples, at least 84 needed"),
     (0, 100, "only 0 samples"),
@@ -195,12 +203,17 @@ def test_network_rate_with_a_5_minute_interval(read):
     (168, -5, "no usable figure"),
     (168, 1e308, "no usable figure"),
     (168, 10**308, "no usable figure"),
-    (168 * 60 + 1, 100, "less than a minute apart")])
+    (168 * 60 + 2, 100, "less than a minute apart")])
 def test_an_unusable_network_figure_is_noted(read, samples, p95, why):
     vm = with_network(read, samples, p95)
     assert vm.load.network_p95_mbps is None and vm.missing == []
     [note] = vm.notes
     assert note.startswith("network not checked") and why in note
+
+
+def test_samples_one_minute_apart_are_usable(read):
+    vm = with_network(read, samples=168 * 60 + 1, p95=125_000_000)
+    assert round(vm.load.network_p95_mbps, 1) == 16.7
 
 
 def test_no_network_metric_needs_no_note(read):
