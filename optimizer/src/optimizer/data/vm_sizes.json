@@ -1,0 +1,18 @@
+{
+  "Standard_D2s_v5": {"vcpus": 2, "memory_gib": 8, "network_mbps": 12500, "temp_disk": false},
+  "Standard_D4s_v5": {"vcpus": 4, "memory_gib": 16, "network_mbps": 12500, "temp_disk": false},
+  "Standard_D8s_v5": {"vcpus": 8, "memory_gib": 32, "network_mbps": 12500, "temp_disk": false},
+  "Standard_D16s_v5": {"vcpus": 16, "memory_gib": 64, "network_mbps": 12500, "temp_disk": false},
+  "Standard_D2as_v5": {"vcpus": 2, "memory_gib": 8, "network_mbps": 12500, "temp_disk": false},
+  "Standard_D4as_v5": {"vcpus": 4, "memory_gib": 16, "network_mbps": 12500, "temp_disk": false},
+  "Standard_D8as_v5": {"vcpus": 8, "memory_gib": 32, "network_mbps": 12500, "temp_disk": false},
+  "Standard_D16as_v5": {"vcpus": 16, "memory_gib": 64, "network_mbps": 12500, "temp_disk": false},
+  "Standard_E2s_v5": {"vcpus": 2, "memory_gib": 16, "network_mbps": 12500, "temp_disk": false},
+  "Standard_E4s_v5": {"vcpus": 4, "memory_gib": 32, "network_mbps": 12500, "temp_disk": false},
+  "Standard_E8s_v5": {"vcpus": 8, "memory_gib": 64, "network_mbps": 12500, "temp_disk": false},
+  "Standard_E16s_v5": {"vcpus": 16, "memory_gib": 128, "network_mbps": 12500, "temp_disk": false},
+  "Standard_F2s_v2": {"vcpus": 2, "memory_gib": 4, "network_mbps": 5000, "temp_disk": true},
+  "Standard_F4s_v2": {"vcpus": 4, "memory_gib": 8, "network_mbps": 10000, "temp_disk": true},
+  "Standard_F8s_v2": {"vcpus": 8, "memory_gib": 16, "network_mbps": 12500, "temp_disk": true},
+  "Standard_F16s_v2": {"vcpus": 16, "memory_gib": 32, "network_mbps": 12500, "temp_disk": true}
+}

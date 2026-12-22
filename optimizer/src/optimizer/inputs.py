@@ -1,0 +1,234 @@
+"""Turns the backend's JSON file into checked ReviewItems.
+
+Figures that cannot be trusted count as missing, so that no later step can
+base advice on them.
+"""
+import json
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from optimizer.models import ReviewItem, VmLoad
+from optimizer.sizes import VmSize, vm_sizes
+
+VM_TYPE = "Microsoft.Compute/virtualMachines"
+MIN_HOURS = 167      # 7 days, allowing for one late sample
+MIN_SAMPLES = 84     # half of the hourly samples in 7 days
+GIB = 2**30
+
+
+def load_request(path: Path) -> list[ReviewItem]:
+    """Raises ValueError when the file as a whole cannot be trusted."""
+    path = Path(path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"cannot read {path.name}: {error}") from error
+    if not isinstance(data, dict) or not isinstance(data.get("resources"), list):
+        raise ValueError(f"{path.name} has no 'resources' list")
+
+    resources = _rows(data, "resources")
+    items = [_read_resource(resource, path.parent) for resource in resources]
+    _check_duplicates(items)
+
+    metrics, costs = _rows(data, "metrics"), _rows(data, "costs")
+    bills = [_find_bill(item, costs) for item in items]
+    currency = _one_currency(bills)
+    for item, bill in zip(items, bills):
+        item.currency = currency
+        item.monthly_cost = _monthly_cost(item, bill)
+        if item.unsupported is None:
+            _check_metrics(item, [m for m in metrics if _is_about(m, item)])
+    return items
+
+
+def _rows(data: dict, key: str) -> list[dict]:
+    rows = data.get(key)
+    if rows is None:
+        return []
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError(f"'{key}' must be a list of objects")
+    return rows
+
+
+def _dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _same(a, b) -> bool:
+    """Azure ignores letter case in IDs, types and sizes."""
+    return isinstance(a, str) and isinstance(b, str) and a.lower() == b.lower()
+
+
+def _number(value, high: float = sys.float_info.max) -> float | None:
+    """The value if it is a usable figure from 0 to `high`. NaN fails both comparisons."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if 0 <= value <= high else None
+
+
+# --- the resource itself ---
+
+def _read_resource(resource: dict, folder: Path) -> ReviewItem:
+    fields = {}
+    for field in ("id", "name", "type", "region", "azureResourceId"):
+        value = resource.get(field)
+        if not isinstance(value, str) or not value:
+            who = resource.get("name") or resource.get("id") or "without a name"
+            raise ValueError(f"resource {who}: missing field '{field}'")
+        fields[field] = value
+
+    properties = _dict(resource.get("properties"))
+    size = resource.get("vmSize")
+    hardware_size = _dict(properties.get("hardwareProfile")).get("vmSize")
+    size = size or hardware_size
+    size = size if isinstance(size, str) else None
+    size = next((known for known in vm_sizes() if _same(known, size)), size)
+    windows, notes = _read_os(properties)
+    repo = resource.get("repoPath")
+    user_facing = resource.get("userFacing")
+
+    return ReviewItem(
+        id=fields["id"], name=fields["name"], type=fields["type"],
+        region=fields["region"], azure_resource_id=fields["azureResourceId"],
+        vm_size=size,
+        windows=windows, notes=notes,
+        user_facing=user_facing if isinstance(user_facing, bool) else None,
+        repo_path=folder / repo if isinstance(repo, str) and repo else None,
+        unsupported=_why_unsupported(resource, size, hardware_size),
+        raw=resource)
+
+
+def _why_unsupported(resource: dict, size, hardware_size) -> str | None:
+    if not _same(resource["type"], VM_TYPE):
+        return f"this version reviews virtual machines only, not {resource['type']}"
+    if resource.get("deletedAt"):
+        return "the resource has been deleted"
+    if hardware_size and not _same(size, hardware_size):
+        return f"vmSize ({size}) and hardwareProfile ({hardware_size}) disagree"
+    if not size:
+        return "the VM size is not given"
+    if size not in vm_sizes():
+        return f"VM size {size} is not in the size table"
+    return None
+
+
+def _read_os(properties: dict) -> tuple[bool, list[str]]:
+    """Whether to price the VM as Windows, plus any note for the report."""
+    disk = _dict(_dict(properties.get("storageProfile")).get("osDisk"))
+    os_type = disk.get("osType") or properties.get("osType")
+    if not os_type:
+        return False, ["operating system not given, priced as Linux"]
+    if not _same(os_type, "Windows"):
+        return False, []
+    # Azure Hybrid Benefit: the licence is already owned, so only compute is billed.
+    if str(properties.get("licenseType")).lower().startswith("windows_"):
+        return False, ["Windows with its own licence, priced as Linux"]
+    return True, []
+
+
+def _check_duplicates(items: list[ReviewItem]) -> None:
+    for field in ("id", "azure_resource_id"):
+        seen = set()
+        for item in items:
+            value = getattr(item, field)
+            if value.lower() in seen:
+                raise ValueError(f"duplicate resource ID: {value}")
+            seen.add(value.lower())
+
+
+# --- the bill ---
+
+def _find_bill(item: ReviewItem, costs: list[dict]) -> dict:
+    rows = [row for row in costs
+            if _same(row.get("azureResourceId"), item.azure_resource_id)]
+    if len(rows) > 1:
+        raise ValueError(f"two cost rows for resource {item.name}")
+    return rows[0] if rows else {}
+
+
+def _one_currency(bills: list[dict]) -> str:
+    """One currency for the whole file, so that totals can be added up."""
+    found = {str(bill.get("currency") or "USD").upper() for bill in bills if bill}
+    if len(found) > 1:
+        raise ValueError(f"mixed currencies in 'costs': {', '.join(sorted(found))}")
+    return found.pop() if found else "USD"
+
+
+def _monthly_cost(item: ReviewItem, bill: dict) -> float | None:
+    cost = bill.get("monthlyCost")
+    if isinstance(cost, (int, float)) and cost < 0:
+        raise ValueError(f"negative cost for resource {item.name}")
+    return _number(cost) or None     # a bill of 0 says nothing about the price
+
+
+# --- the metrics ---
+
+def _is_about(entry: dict, item: ReviewItem) -> bool:
+    return (_same(entry.get("azureResourceId"), item.azure_resource_id)
+            or _same(entry.get("resourceId"), item.id))
+
+
+def _hours(entry: dict) -> float:
+    """Length of the entry's time window; 0 when it cannot be read."""
+    window = _dict(entry.get("window"))
+    try:
+        start, end = (datetime.fromisoformat(window[key]) for key in ("from", "to"))
+        return max((end - start).total_seconds() / 3600, 0)
+    except (KeyError, TypeError, ValueError):
+        return 0
+
+
+def _check_metrics(item: ReviewItem, entries: list[dict]) -> None:
+    """Fill in the load, or say why the data is not enough."""
+    entry = max(entries, key=_hours, default={})
+    item.hours_of_data = _hours(entry)
+    if item.hours_of_data < MIN_HOURS:
+        item.missing.append(
+            f"{int(item.hours_of_data)} hours of data, at least 7 days needed")
+
+    metrics = entry.get("metrics")
+    found = {str(m.get("name")): _dict(m.get("statistics"))
+             for m in (metrics if isinstance(metrics, list) else [])
+             if isinstance(m, dict) and m.get("available") is not False}
+
+    cpu_statistics = found.get("Percentage CPU", {})
+    cpu = _number(cpu_statistics.get("p95"), 100)
+    memory, memory_statistics = _memory_used(found, vm_sizes()[item.vm_size])
+    for label, value, statistics in (("CPU", cpu, cpu_statistics),
+                                     ("memory", memory, memory_statistics)):
+        samples = _number(statistics.get("sampleCount"))
+        if value is None or samples is None:
+            item.missing.append(f"no {label} data")
+        elif samples < MIN_SAMPLES:
+            item.missing.append(
+                f"only {samples:g} {label} samples, at least {MIN_SAMPLES} needed")
+
+    if not item.missing:
+        item.load = VmLoad(cpu_p95=cpu, memory_p99=memory,
+                           network_p95_mbps=_network_mbps(found, item.hours_of_data))
+
+
+def _memory_used(found: dict, size: VmSize) -> tuple[float | None, dict]:
+    """Percent of memory used at the busiest moment, and the statistics it came from."""
+    name = "Available Memory Percentage"
+    total = 100
+    if name not in found:
+        name, total = "Available Memory Bytes", size.memory_gib * GIB
+    statistics = found.get(name, {})
+    lowest = statistics.get("p1")
+    if lowest is None:
+        lowest = statistics.get("min")
+    lowest = _number(lowest, total)
+    used = None if lowest is None else 100 - lowest / total * 100
+    return used, statistics
+
+
+def _network_mbps(found: dict, hours: float) -> float | None:
+    """Each sample is the bytes sent during its share of the window."""
+    statistics = found.get("Network Out Total", {})
+    sent = _number(statistics.get("p95"))
+    samples = _number(statistics.get("sampleCount"))
+    if sent is None or not samples:
+        return None
+    return sent * 8 / 1e6 / (hours * 3600 / samples)
