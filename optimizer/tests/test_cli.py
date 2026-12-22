@@ -17,8 +17,8 @@ from optimizer.inputs import load_request
 from optimizer.knowledge import load_sources
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
-NAMES = ["web-vm-01", "shop-vm-02", "api-vm-03", "batch-vm-04", "idle-vm-05",
-         "new-vm-06", "standby-vm-07"]
+NAMES = ["web-vm-01", "shop-vm-02", "api-vm-03", "orders-vm-04", "files-vm-05",
+         "mail-vm-06", "billing-vm-07"]
 SUBSCRIPTION = "00000000-0000-0000-0000-000000000000"
 PAGE = "---\ntitle: A page\nupdated_at: 2026-04-01T00:00:00Z\n---\n# A page\nText.\n"
 QUOTE = "P95 of CPU and Outbound Network utilization at 40% or lower"
@@ -118,7 +118,6 @@ def test_run_writes_both_files_and_one_line_per_resource(world, capsys):
 def test_the_line_of_a_change_says_what_and_how_much(world, capsys):
     change = json.loads(KEEP)
     change["final"].update(action="modify", option_id="resize:Standard_D2s_v5")
-    # The second reply is the file search's: there is no repository, so it is not used.
     world.llm = Scripted(responses=[json.dumps(change)])
     assert world.run() == 0
     assert ("web-vm-01: modify, Standard_D4s_v5 to Standard_D2s_v5, "
@@ -256,6 +255,21 @@ def test_docs_says_why_a_page_could_not_be_downloaded(world, capsys, monkeypatch
     assert "could not download" in capsys.readouterr().err
 
 
+# --- writing ---
+
+@pytest.mark.parametrize("name, written", [("results.json", False), ("report.pdf", True)])
+def test_a_file_that_cannot_be_written(world, capsys, name, written):
+    world.llm = Scripted(responses=[KEEP])
+    (world.tmp / "out" / name).mkdir(parents=True)      # a folder is in the way
+    assert world.run() == 2
+    shown = capsys.readouterr()
+    assert "web-vm-01: keep" in shown.out       # the answers are not lost
+    assert "Written:" not in shown.out
+    assert f"could not write {world.tmp / 'out' / name}: " in shown.err
+    assert "directory" in shown.err and "Traceback" not in shown.err
+    assert ("results.json was written" in shown.err) == written
+
+
 # --- the examples ---
 
 def examples():
@@ -269,6 +283,14 @@ def test_every_example_has_an_expected_answer():
     assert list(items) == NAMES and sorted(expected) == sorted(NAMES)
 
 
+def test_no_example_name_hints_at_its_answer():
+    """The name is sent to the model, which must decide from the data and documents."""
+    items, _ = examples()
+    hints = {"standby", "idle", "batch", "new", "spare", "dr", "backup", "test"}
+    for name in items:
+        assert not hints & set(name.lower().split("-")), name
+
+
 def test_the_examples_carry_the_figures_of_the_table():
     items, _ = examples()
     figures = {name: (i.vm_size.removeprefix("Standard_"),
@@ -279,11 +301,11 @@ def test_the_examples_carry_the_figures_of_the_table():
         "web-vm-01": ("D4s_v5", (18, 26), 140.16, None, None),
         "shop-vm-02": ("D4as_v5", (35, 55), None, None, None),
         "api-vm-03": ("D2s_v5", (85, 70), None, None, None),
-        "batch-vm-04": ("D8s_v5", (35, 35), None, False, None),
-        "idle-vm-05": ("D4s_v5", (2, 10), None, None, None),
-        "new-vm-06": ("D4s_v5", None, None, None, None),
-        "standby-vm-07": ("D4s_v5", (2, 10), 140.16, None, "disaster-recovery-standby")}
-    assert items["new-vm-06"].missing == [
+        "orders-vm-04": ("D8s_v5", (35, 35), None, False, None),
+        "files-vm-05": ("D4s_v5", (2, 10), None, None, None),
+        "mail-vm-06": ("D4s_v5", None, None, None, None),
+        "billing-vm-07": ("D4s_v5", (2, 10), 140.16, None, "disaster-recovery-standby")}
+    assert items["mail-vm-06"].missing == [
         "3 hours of data, at least 7 days needed", "only 3 CPU samples, at least 84 needed",
         "no memory data"]
     assert not any(i.unsupported or i.notes or i.windows for i in items.values())
@@ -296,9 +318,9 @@ def test_the_expected_answers_are_those_of_the_table():
     d4 = ["resize:Standard_D4s_v5", "resize:Standard_D4as_v5"]
     assert {n: (e["outcome"], e["options"]) for n, e in expected.items()} == {
         "web-vm-01": ("modify", d2), "shop-vm-02": ("keep", None),
-        "api-vm-03": ("modify", None), "batch-vm-04": ("modify", d4),
-        "idle-vm-05": ("modify", None), "new-vm-06": ("insufficient_data", None),
-        "standby-vm-07": ("keep", None)}
+        "api-vm-03": ("modify", None), "orders-vm-04": ("modify", d4),
+        "files-vm-05": ("modify", None), "mail-vm-06": ("insufficient_data", None),
+        "billing-vm-07": ("keep", None)}
 
 
 def test_every_expected_change_can_be_chosen():
@@ -310,9 +332,9 @@ def test_every_expected_change_can_be_chosen():
             assert fitting and set(answer["options"] or []) <= fitting, name
 
 
-def test_the_standby_tag_reaches_the_model():
+def test_the_purpose_tag_reaches_the_model():
     items, _ = examples()
-    item = items["standby-vm-07"]
+    item = items["billing-vm-07"]
     [_, request] = start_messages(item, vm_options(item, hourly), [PASSAGE])
     assert '"purpose": "disaster-recovery-standby"' in request.content
 

@@ -1,12 +1,13 @@
 """The command: `docs` prepares the documents, `run` reviews the resources of a file.
 
-Every setup problem is found before the first model call, and ends with exit code 2
-and a message that says what to do.
+Every setup problem is found before the first model call. It ends, like a file that
+cannot be written, with exit code 2 and a message that says what is wrong.
 """
 import argparse
 import re
 import sys
 import tempfile
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
@@ -21,15 +22,15 @@ from optimizer.graph import Deps, review_all
 from optimizer.inputs import load_request
 from optimizer.knowledge import (download, home, load_docs, load_sources, open_index,
                                  search_for)
-from optimizer.models import ReviewItem, ReviewResult
+from optimizer.models import ReviewItem, ReviewResult, RunResult
 from optimizer.prices import vm_hourly
 from optimizer.report import write_json, write_pdf
 
 PROVIDERS = ("groq", "nvidia", "ollama")
 
 
-class SetupError(Exception):
-    """Something to put right before a run; the message says what."""
+class CommandError(Exception):
+    """Something the user has to put right; the message says what."""
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -40,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
             _docs()
         else:
             _run(args)
-    except SetupError as error:
+    except CommandError as error:
         print(error, file=sys.stderr)
         return 2
     return 0
@@ -71,7 +72,7 @@ def _docs() -> None:
     try:
         download(sources, _pages())
     except (RuntimeError, OSError) as error:
-        raise SetupError(f"{error}\nCheck the network and run `docs` again.") from error
+        raise CommandError(f"{error}\nCheck the network and run `docs` again.") from error
     _index()
     print(f"{len(sources)} pages downloaded and indexed in {home()}")
 
@@ -86,12 +87,21 @@ def _run(args: argparse.Namespace) -> None:
     run = review_all(items, Deps(llm=llm, hourly=vm_hourly,
                                  search=partial(search_for, index),
                                  find_files=partial(find_files, llm=llm)))
-    # The JSON first: a failing PDF must not lose what the model answered.
-    write_json(run, args.out / "results.json")
+    # Shown before anything is written, so that no failure loses what the model answered.
     for result in run.results:
         print(_line(result, run.currency))
-    write_pdf(run, args.out / "report.pdf")
-    print(f"Written: {args.out / 'report.pdf'} and {args.out / 'results.json'}")
+    results, report = args.out / "results.json", args.out / "report.pdf"
+    _write(write_json, run, results)
+    _write(write_pdf, run, report, done=f"; results.json was written to {results}")
+    print(f"Written: {report} and {results}")
+
+
+def _write(write: Callable[[RunResult, Path], None], run: RunResult, path: Path,
+           done: str = "") -> None:
+    try:
+        write(run, path)
+    except OSError as error:
+        raise CommandError(f"could not write {path}: {error.strerror or error}{done}") from error
 
 
 # --- the setup ---
@@ -102,7 +112,7 @@ def _input(path: Path) -> list[ReviewItem]:
     except ValueError as error:
         # A message can quote an Azure resource ID, which holds the subscription ID.
         message = re.sub(r"(?i)(/subscriptions/)[^/\s]+", r"\1<hidden>", str(error))
-        raise SetupError(f"cannot use the input file: {message}") from error
+        raise CommandError(f"cannot use the input file: {message}") from error
 
 
 def _output_folder(out: Path) -> None:
@@ -111,7 +121,7 @@ def _output_folder(out: Path) -> None:
         with tempfile.TemporaryFile(dir=out):       # an existing folder can be read-only
             pass
     except OSError as error:
-        raise SetupError(f"cannot write to the --out folder {out}: {error.strerror}; "
+        raise CommandError(f"cannot write to the --out folder {out}: {error.strerror}; "
                          "give another one") from error
 
 
@@ -119,12 +129,12 @@ def _model(kind: str, model: str | None) -> BaseChatModel:
     try:
         return make_llm(kind, model)
     except SystemExit as error:         # a missing key; the text says where to put it
-        raise SetupError(str(error)) from error
+        raise CommandError(str(error)) from error
     except ImportError as error:
-        raise SetupError(f"the package for {kind} is not installed; run with "
+        raise CommandError(f"the package for {kind} is not installed; run with "
                          f"`uv run --extra {kind} python -m optimizer ...`") from error
     except Exception as error:          # the text of such an error may repeat a key
-        raise SetupError(f"could not set up the {kind} model ({type(error).__name__}); "
+        raise CommandError(f"could not set up the {kind} model ({type(error).__name__}); "
                          "check its key, the model name and the network") from error
 
 
@@ -133,15 +143,15 @@ def _index() -> DocIndex:
     try:
         docs = load_docs(load_sources(), _pages())
     except RuntimeError as error:
-        raise SetupError(str(error)) from error
+        raise CommandError(str(error)) from error
     try:
         index = open_index()
         index.build(docs)
     except Exception as error:
         if "already accessed" in str(error):        # the local Qdrant folder's lock
-            raise SetupError("the document index is in use, probably by another run; "
+            raise CommandError("the document index is in use, probably by another run; "
                              "wait for it to finish") from error
-        raise SetupError(
+        raise CommandError(
             f"could not open the document index ({type(error).__name__}: {error})\n"
             "The first time, the search models are downloaded, which needs the network."
         ) from error
@@ -157,7 +167,7 @@ def _check_prices(items: list[ReviewItem]) -> None:
         vm_hourly(item.vm_size, item.region,
                   item.windows and not item.own_windows_license, item.currency)
     except requests.RequestException as error:
-        raise SetupError(f"cannot get prices from prices.azure.com ({error}); "
+        raise CommandError(f"cannot get prices from prices.azure.com ({error}); "
                          "check the network and run again") from error
     except LookupError:
         pass                            # only this size has none; its review says so

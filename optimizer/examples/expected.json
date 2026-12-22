@@ -2,8 +2,8 @@
   "web-vm-01": {"outcome": "modify", "options": ["resize:Standard_D2s_v5", "resize:Standard_D2as_v5"]},
   "shop-vm-02": {"outcome": "keep", "options": null},
   "api-vm-03": {"outcome": "modify", "options": null},
-  "batch-vm-04": {"outcome": "modify", "options": ["resize:Standard_D4s_v5", "resize:Standard_D4as_v5"]},
-  "idle-vm-05": {"outcome": "modify", "options": null},
-  "new-vm-06": {"outcome": "insufficient_data", "options": null},
-  "standby-vm-07": {"outcome": "keep", "options": null}
+  "orders-vm-04": {"outcome": "modify", "options": ["resize:Standard_D4s_v5", "resize:Standard_D4as_v5"]},
+  "files-vm-05": {"outcome": "modify", "options": null},
+  "mail-vm-06": {"outcome": "insufficient_data", "options": null},
+  "billing-vm-07": {"outcome": "keep", "options": null}
 }
