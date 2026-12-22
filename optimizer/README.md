@@ -101,14 +101,22 @@ One JSON file. [`examples/vms.json`](examples/vms.json) is a full example.
 }
 ```
 
-**`resources[]`**: `id`, `azureResourceId`, `name`, `type`, `region` and the VM size are
-needed. Two fields are optional:
+**`resources[]`** needs `id`, `azureResourceId`, `name`, `type`, `region` and the VM size
+(`vmSize`, or `properties.hardwareProfile.vmSize`; without a size the VM is reported as
+"needs a person"). These fields are optional, and they change the advice:
 
-- `repoPath`: a checkout of the code, as an absolute path or relative to the input file.
-- `userFacing`: `true` if people wait for this VM's answers, `false` if not. Without it
-  the VM is treated as user-facing.
+| Optional field | What it does | Without it |
+|----------------|--------------|------------|
+| `tags` | Sent to the model. A tag can be the only sign that a quiet VM must stay as it is, such as a disaster-recovery standby | The model sees no tags |
+| `properties.storageProfile.osDisk.osType` (or `properties.osType`) | `Windows` or `Linux`, for the price | Priced as **Linux**, also if it is Windows. The report says so |
+| `properties.licenseType` | `Windows_Server` or `Windows_Client`: you already own the licence | A Windows VM is priced with the licence |
+| `userFacing` | `true` if people wait for this VM's answers, `false` if not | Treated as user-facing |
+| `repoPath` | A checkout of the code, as an absolute path or relative to the input file | No related files in the report |
+| `deletedAt` | Set for a deleted resource, which is then not reviewed | Reviewed |
 
-**`metrics[]`**: at least **7 days of hourly samples**.
+**`metrics[]`**: at least **7 days of hourly samples**. Each entry names its VM
+(`azureResourceId`) and **must say its time span** in `window.from` and `window.to`.
+Without a `window` the VM counts as having 0 hours of data and gets "not enough data".
 
 | Metric | Statistic to send | Needed |
 |--------|-------------------|--------|
@@ -125,7 +133,9 @@ Every statistic needs its `sampleCount`. A CPU or memory figure from fewer than 
 samples counts as missing.
 
 **`costs[]`**: `azureResourceId`, `monthlyCost`, `currency`. All rows must use the same
-currency.
+currency. `monthlyCost` must be the VM's **compute cost only**. The whole figure is scaled
+to the new size, so a bill that includes disks makes the saving look too big. A VM without
+a row is priced from the list price.
 
 ## The limits
 
@@ -155,9 +165,12 @@ With `--llm nvidia` or `--llm groq`, this is sent to that company's service:
 - the resource's name, type, region, size, operating system, tags and notes,
 - its load figures, the days of data, whether people use it, and the calculated costs and
   savings (which come from your bill, if there is one),
-- for a resize with a `repoPath`: the resource's name and type, paths of files in the
-  repository, the lines the search matched (they can name the resource group or a tag
-  value), and **the code the locator's model reads**.
+- for a resize with a `repoPath`, the file search sends: the change ("resize A to B"), the
+  resource's name and type, paths of files in the repository, the **search words** that
+  matched each file with the line number, and **the code the locator's model reads**. The
+  search words are the resource name, the **resource group name** and tag values, so the
+  resource group name can be sent. Matched lines of code are sent only when the model
+  searches the code itself.
 
 The Azure resource ID and the subscription ID are not put into the requests. But an ID
 written inside your own files can be sent with the code. **For customer code, use a local
@@ -174,8 +187,8 @@ computer and contains the full Azure resource IDs.
 - **One run at a time**: two runs would open the same document index.
 - `LOCATOR_MAX_PROMPT_TOKENS` makes only the file search smaller, not the decision.
 - Groq's free tier allows 7,000 input tokens per minute on the default model. One
-  decision request on these examples was 3,400 to 4,100 input tokens. So expect waiting or
-  refused calls.
+  decision request on these examples was about 3,400 to 4,100 input tokens, as counted by
+  NVIDIA's model. So expect waiting or refused calls.
 - A local model needs a context window that holds that whole request.
 - Only the 16 VM sizes in
   [`src/optimizer/data/vm_sizes.json`](src/optimizer/data/vm_sizes.json) can be reviewed
@@ -187,27 +200,28 @@ Seven made-up VMs, reviewed three times on 2026-12-23 with `nvidia` and
 `nvidia/nemotron-3-ultra-550b-a55b`. **This is a small test.** It shows that the workflow
 works on these cases. It does not show how often it is right on real VMs.
 
+We measured twice. The numbers below are from the **second** measurement. The first one is
+compared with it [further down](#the-first-measurement).
+
 ### Decisions
 
-**7 of 7 matched in each of the three runs.** No decision was a miss. The reasons given for
-them were weaker, see below.
+**7 of 7 matched in each of the three runs.** No decision was a miss.
 
 | VM | Load (CPU, memory) | Expected | Got in runs 1, 2, 3 | Model calls | Seconds |
 |----|--------------------|----------|---------------------|-------------|---------|
-| `web-vm-01` | 18%, 26% | resize to 2 vCPUs | `D2as_v5` three times | 1, 1, 1 | 57, 37, 69 |
-| `shop-vm-02` | 35%, 55% | keep | keep three times | 1, 1, 1 | 20, 20, 14 |
-| `api-vm-03` | 85%, 70% (too small) | resize, any size that fits | `F4s_v2`, `F4s_v2`, `D4as_v5` | 1, 1, 1 | 41, 40, 62 |
-| `orders-vm-04` | 35%, 35%, not user-facing | resize to 4 vCPUs | `D4as_v5` three times | 1, 1, 2 | 56, 19, 46 |
-| `files-vm-05` | 2%, 10% | resize | `F2s_v2` three times | 1, 2, 1 | 45, 44, 54 |
+| `web-vm-01` | 18%, 26% | resize to 2 vCPUs | `D2as_v5` three times | 1, 1, 1 | 40, 31, 31 |
+| `shop-vm-02` | 35%, 55% | keep | keep three times | 1, 1, 1 | 23, 12, 19 |
+| `api-vm-03` | 85%, 70% (too small) | resize, any size that fits | `D4as_v5` three times | 1, 1, 1 | 53, 66, 56 |
+| `orders-vm-04` | 35%, 35%, not user-facing | resize to 4 vCPUs | `D4as_v5` three times | 1, 1, 1 | 21, 18, 32 |
+| `files-vm-05` | 2%, 10% | resize | `F2s_v2` three times | 1, 1, 1 | 30, 20, 27 |
 | `mail-vm-06` | only 3 hours of data | not enough data | not enough data three times | 0, 0, 0 | 0, 0, 0 |
-| `billing-vm-07` | 2%, 10%, tagged disaster-recovery standby | keep | keep three times | 1, 1, 1 | 18, 17, 16 |
+| `billing-vm-07` | 2%, 10%, tagged disaster-recovery standby | keep | keep three times | 1, 1, 1 | 27, 17, 29 |
 
-- A whole run took 237, 177 and 260 seconds. A VM that reached the model took 14 to 69
-  seconds, 37 on average.
+- A whole run took 194, 163 and 193 seconds. A VM that reached the model took 12 to 66
+  seconds, 31 on average.
 - "Model calls" counts the decision only. `web-vm-01` is the only VM with a repository, and
   its file search made 3, 2 and 2 more short calls. It found `infra/main.tf` each time.
-- **Retries: 2.** Both times the model built a quote from separate pieces of a passage
-  (once with `...` between them), the check refused it, and the second answer passed.
+- **Retries: none.**
 
 ### Without a model
 
@@ -219,14 +233,16 @@ cases. So on these examples the model's decisions add one case to the rule.
 
 `billing-vm-07` is the case that needs more than numbers. We reviewed it three more times
 and removed from the search result every passage that speaks of disaster recovery,
-failover or standby. That removed one passage, `advisor-resize#7`.
+failover or standby. That removed one passage, `advisor-resize#7`. It holds the Advisor
+page's **whole list of exceptions**, not only the disaster-recovery line. No other passage
+took its place: the model got the other seven, all from the same page.
 
-| Passage given to the model? | What the model decided |
-|-----------------------------|------------------------|
+| Was passage `#7` given to the model? | What the model decided |
+|--------------------------------------|------------------------|
 | yes | keep, keep, keep |
-| no | resize to `F2s_v2`, `F2s_v2`, `D2s_v5` |
+| no | resize to `F2s_v2`, `F2s_v2`, `D2as_v5` |
 
-So the tag alone was **not** enough for this model. It kept the VM only when the document
+So the tag alone was **not** enough for this model. It kept the VM only when the passage
 with the exception was in front of it. If the search misses such a passage, the advice can
 be wrong.
 
@@ -234,28 +250,58 @@ be wrong.
 
 All quotes are really in their passages: the code checks that. Whether they support the
 reason was judged by reading the 11 quotes of run 3 next to their passages. The judging was
-strict and was done by an AI assistant (Claude), not by a second person.
+done by an AI assistant (Claude), not by a second person. The rule was strict: a quote
+about the wrong kind of VM does not support its reason, and a quote that leaves out a part
+the reason relies on only supports it partly.
 
 | | Count |
 |---|---|
-| Supports the reason | 4 of 11 |
-| Partly | 5 of 11 |
-| Does not support | 2 of 11 |
+| Supports the reason | 7 of 11 |
+| Partly | 4 of 11 |
+| Does not support | 0 of 11 |
 
-- **`shop-vm-02`: right decision, wrong reason.** The model quoted the target for VMs that
-  are **not** user-facing. This VM is unknown, so it counts as user-facing. Runs 1 and 3
-  quoted this; run 2 quoted the user-facing target.
-- **`api-vm-03`: no quote really supports the larger size.** One is the short line
-  "Rightsize the VMs and their dependencies". The other is again the target for VMs that are
-  not user-facing. The expected CPU of the new size, 42.5%, is above Microsoft's 40% target
-  for user-facing VMs. The program allows it because it uses 80% for something that does not
-  get smaller.
-- **`orders-vm-04`:** the three quotes are on the right kind of VM, but each supports only a
-  part of what the model said with it. One text says "same family" for a change of family.
-- **`web-vm-01`, `files-vm-05`, `billing-vm-07`:** each has at least one quote that supports
-  its reason.
+The four "partly":
+
+- **`billing-vm-07`:** the quote is one line of the list ("... for disaster recovery
+  purposes"). It leaves out the sentence that says what the list is: cases where advice may
+  not apply. So the right decision has no quote that fully carries it.
+- **`api-vm-03`:** the quote gives the user-facing targets, 40% CPU and 60% memory. The new
+  size is expected at **42.5% CPU**, so it misses the CPU target it quotes. The program
+  allows it because it uses 80% for something that does not get smaller. The model named
+  this as a risk in two of the three runs.
+- **`shop-vm-02`:** the reason says Advisor "only" recommends a resize when a cheaper size
+  fits. The quote says when it recommends one, not "only".
+- **`files-vm-05`:** the reason names the CPU and memory targets, the quote has only CPU.
 
 **So read the quotes before you act on a report.**
+
+### The first measurement
+
+Between the two measurements we changed two things in the request to the model:
+
+1. For a VM with no `userFacing`, it said "User-facing: unknown". It now says "unknown, so
+   treat it as user-facing", which is what the calculator always did.
+2. A new rule: the quote itself must say what the text claims the documents say, and two
+   rules need two reasons.
+
+The search, the checks, the examples and the expected answers did not change.
+
+| | First | Second |
+|---|---|---|
+| Matches in runs 1, 2, 3 | 7, 7, 7 of 7 | 7, 7, 7 of 7 |
+| Retries | 2 | 0 |
+| `billing-vm-07` with passage `#7` | keep 3 of 3 | keep 3 of 3 |
+| `billing-vm-07` without it | resize 3 of 3 | resize 3 of 3 |
+| Quotes that support the reason | 2 of 11 | 7 of 11 |
+| Partly | 7 of 11 | 4 of 11 |
+| Do not support | 2 of 11 | 0 of 11 |
+
+Both sets of quotes were judged with the same rule. The two retries of the first
+measurement were quotes built from separate pieces of a passage. In the first one, the
+model often quoted the target for VMs that are not user-facing for a VM whose use was
+unknown. In the second, only `orders-vm-04`, which is not user-facing, got that target.
+Each measurement is only three runs on seven examples, so do not read the difference as a
+precise figure.
 
 ## Tests
 

@@ -81,18 +81,20 @@ cd ../resource_locator && uv sync --inexact && uv run pytest -q
 cd ../Mini-RAG && uv sync --inexact && uv run pytest -q
 ```
 
-To turn on search by meaning in the locator on its own, install Mini-RAG into its
-environment:
+To use search by meaning in the locator on its own, add Mini-RAG for one command. This
+leaves the locator's locked packages as they are:
 
 ```bash
 cd resource_locator
-uv pip install -e ../Mini-RAG
 export LOCATOR_RAG=1
+uv run --with-editable ../Mini-RAG python scripts/demo.py --rag
 ```
 
-Then start the server as the locator's README describes (a single worker). The settings are
-in [`resource_locator/README.md`](resource_locator/README.md), section "Semantic search with
-Mini-RAG".
+The first time, this downloads the search models. A traceback from Qdrant can appear when
+the program ends; the result above it is complete. For the server, add the same
+`--with-editable ../Mini-RAG` to the command in the locator's README (a single worker).
+The settings are in [`resource_locator/README.md`](resource_locator/README.md), section
+"Semantic search with Mini-RAG".
 
 ## Authors
 
