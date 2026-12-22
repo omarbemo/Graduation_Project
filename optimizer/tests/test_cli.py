@@ -1,0 +1,326 @@
+"""The command, with the model, the index, the prices and the pages replaced."""
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+import requests
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+import optimizer.__main__ as cli
+from builders import Scripted, vm_payload
+from mini_rag.doc_index import Passage
+from optimizer.calculator import vm_options
+from optimizer.code_files import find_files
+from optimizer.decision import start_messages
+from optimizer.inputs import load_request
+from optimizer.knowledge import load_sources
+
+EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
+NAMES = ["web-vm-01", "shop-vm-02", "api-vm-03", "batch-vm-04", "idle-vm-05",
+         "new-vm-06", "standby-vm-07"]
+SUBSCRIPTION = "00000000-0000-0000-0000-000000000000"
+PAGE = "---\ntitle: A page\nupdated_at: 2026-04-01T00:00:00Z\n---\n# A page\nText.\n"
+QUOTE = "P95 of CPU and Outbound Network utilization at 40% or lower"
+PASSAGE = Passage(id="advisor-resize#4", doc_id="advisor-resize", title="Resize rules",
+                  url="https://learn.microsoft.com/x", updated="2026-04-01",
+                  heading="Resize recommendations", text=f"- {QUOTE}.", score=1.0)
+KEEP = json.dumps({"final": {
+    "action": "keep", "option_id": "keep", "risks": [],
+    "reasons": [{"text": "Keep it.", "passage_id": PASSAGE.id, "quote": QUOTE}]}})
+# vCPUs decide the price, so that a smaller size is cheaper.
+PRICES = {"D2": .096, "D4": .192, "D8": .384}
+
+
+def hourly(size, region, windows, currency):
+    return PRICES[size.removeprefix("Standard_")[:2]]
+
+
+class Index:
+    def __init__(self):
+        self.built = []
+
+    def build(self, docs):
+        self.built.append([d.id for d in docs])
+        return 0
+
+    def search(self, query, tag, k=8, pool=15):
+        return [PASSAGE]
+
+
+class World:
+    """Everything outside the command, and what was asked of it."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        self.tmp, self.patch = tmp_path, monkeypatch
+        self.llm = Scripted(responses=[KEEP] * 30)
+        self.index = Index()
+        self.priced = []
+        self.env_files = []
+        self.pages = tmp_path / "home" / "pages"
+        monkeypatch.setenv("OPTIMIZER_HOME", str(tmp_path / "home"))
+        # The real one would copy the developer's keys into the environment.
+        monkeypatch.setattr(cli, "load_dotenv", self.env_files.append)
+        monkeypatch.setattr(cli, "make_llm", lambda kind, model=None: self.llm)
+        monkeypatch.setattr(cli, "open_index", lambda: self.index)
+        monkeypatch.setattr(cli, "vm_hourly", self.hourly)
+
+    def hourly(self, *args):
+        self.priced.append(args)
+        return hourly(*args)
+
+    def have_pages(self):
+        self.pages.mkdir(parents=True)
+        for source in load_sources():
+            (self.pages / f"{source['id']}.md").write_text(PAGE, encoding="utf-8")
+
+    def input(self, payload=None) -> Path:
+        path = self.tmp / "vms.json"
+        path.write_text(json.dumps(payload or vm_payload()), encoding="utf-8")
+        return path
+
+    def run(self, path=None, out="out", *more) -> int:
+        return cli.main(["run", str(path or self.input()), "--out", str(self.tmp / out),
+                         "--llm", "nvidia", *more])
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch)
+    world.have_pages()
+    return world
+
+
+def failed(world, capsys, code) -> str:
+    """A setup problem: exit 2, a message on stderr, and no model call."""
+    assert code == 2
+    assert world.llm.seen == []
+    shown = capsys.readouterr()
+    assert shown.out == "" and "Traceback" not in shown.err
+    return shown.err
+
+
+# --- a run ---
+
+def test_run_writes_both_files_and_one_line_per_resource(world, capsys):
+    world.llm = Scripted(responses=[KEEP])
+    assert world.run() == 0
+    results = json.loads((world.tmp / "out" / "results.json").read_text())
+    assert [r["outcome"] for r in results["results"]] == ["keep"]
+    assert (world.tmp / "out" / "report.pdf").read_bytes().startswith(b"%PDF")
+    shown = capsys.readouterr().out
+    assert shown.count("web-vm-01") == 1 and "web-vm-01: keep" in shown
+    assert SUBSCRIPTION not in shown
+    assert world.env_files == [cli.ENV_FILE]
+    assert world.index.built == [[s["id"] for s in load_sources()]]
+
+
+def test_the_line_of_a_change_says_what_and_how_much(world, capsys):
+    change = json.loads(KEEP)
+    change["final"].update(action="modify", option_id="resize:Standard_D2s_v5")
+    # The second reply is the file search's: there is no repository, so it is not used.
+    world.llm = Scripted(responses=[json.dumps(change)])
+    assert world.run() == 0
+    assert ("web-vm-01: modify, Standard_D4s_v5 to Standard_D2s_v5, "
+            "saves 70.08 USD a month") in capsys.readouterr().out
+
+
+def test_a_result_for_a_person_does_not_change_the_exit_code(world, capsys):
+    world.llm = Scripted(responses=["no idea"] * 3)
+    assert world.run() == 0
+    assert "web-vm-01: needs_review" in capsys.readouterr().out
+
+
+def test_no_line_gives_away_the_subscription(world, capsys):
+    world.llm = Scripted(responses=[KEEP])
+    assert world.run(world.input(vm_payload(name=f"vm-{SUBSCRIPTION}"))) == 0
+    assert SUBSCRIPTION not in capsys.readouterr().out
+
+
+# --- setup problems ---
+
+@pytest.mark.parametrize("text", [None, "{", "[]", '{"resources": [{"name": "x"}]}'])
+def test_a_bad_input_file(world, capsys, text):
+    path = world.tmp / "bad.json"
+    if text is not None:
+        path.write_text(text)
+    message = failed(world, capsys, world.run(path))
+    assert "bad.json" in message or "missing field" in message
+    assert "input" in message
+
+
+def test_a_bad_input_message_hides_the_subscription(world, capsys):
+    payload = vm_payload()
+    payload["resources"] *= 2
+    payload["resources"][1] = {**payload["resources"][1], "id": "vm-2"}
+    message = failed(world, capsys, world.run(world.input(payload)))
+    assert "duplicate" in message and SUBSCRIPTION not in message
+
+
+def test_the_output_folder_cannot_be_made(world, capsys):
+    (world.tmp / "out").write_text("a file is in the way")
+    assert "--out" in failed(world, capsys, world.run())
+
+
+def test_a_missing_key(world, capsys, monkeypatch):
+    def no_key(kind, model=None):
+        raise SystemExit("NVIDIA_API_KEY is empty. Put it in .env.")
+    monkeypatch.setattr(cli, "make_llm", no_key)
+    assert "NVIDIA_API_KEY is empty" in failed(world, capsys, world.run())
+
+
+def test_a_provider_package_is_not_installed(world, capsys, monkeypatch):
+    def no_package(kind, model=None):
+        raise ImportError("No module named 'langchain_nvidia_ai_endpoints'")
+    monkeypatch.setattr(cli, "make_llm", no_package)
+    assert "uv run --extra nvidia" in failed(world, capsys, world.run())
+
+
+def test_a_model_that_cannot_be_set_up_does_not_print_the_error_text(
+        world, capsys, monkeypatch):
+    def broken(kind, model=None):
+        raise ValueError("key nvapi-secret refused")
+    monkeypatch.setattr(cli, "make_llm", broken)
+    message = failed(world, capsys, world.run())
+    assert "ValueError" in message and "secret" not in message
+
+
+def test_the_model_name_is_passed_on(world, monkeypatch):
+    asked = []
+    monkeypatch.setattr(cli, "make_llm",
+                        lambda *args: asked.append(args) or Scripted(responses=[KEEP]))
+    assert world.run(None, "out", "--model", "some/model") == 0
+    assert asked == [("nvidia", "some/model")]
+
+
+def test_the_index_was_never_built(tmp_path, monkeypatch, capsys):
+    world = World(tmp_path, monkeypatch)        # no pages downloaded
+    message = failed(world, capsys, world.run())
+    assert "python -m optimizer docs" in message
+    assert world.priced == []
+
+
+@pytest.mark.parametrize("error, said", [
+    (RuntimeError("Storage folder x is already accessed by another instance of Qdrant"),
+     "another run"),
+    (OSError("no network"), "no network")])
+def test_the_index_cannot_be_opened(world, capsys, monkeypatch, error, said):
+    def broken():
+        raise error
+    monkeypatch.setattr(cli, "open_index", broken)
+    assert said in failed(world, capsys, world.run())
+
+
+def test_prices_cannot_be_reached(world, capsys, monkeypatch):
+    def down(*args):
+        raise requests.ConnectionError("unreachable")
+    monkeypatch.setattr(cli, "vm_hourly", down)
+    message = failed(world, capsys, world.run())
+    assert "prices.azure.com" in message and "again" in message
+
+
+def test_a_size_without_a_price_is_left_to_the_review(world, capsys, monkeypatch):
+    def none(*args):
+        raise LookupError("no price")
+    monkeypatch.setattr(cli, "vm_hourly", none)
+    assert world.run() == 0
+    assert "web-vm-01: needs_review" in capsys.readouterr().out
+
+
+def test_no_load_means_no_price_check(world):
+    payload = vm_payload()
+    payload["metrics"] = []
+    assert world.run(world.input(payload)) == 0
+    assert world.priced == []
+
+
+# --- docs ---
+
+def test_docs_downloads_to_where_run_reads(tmp_path, monkeypatch, capsys):
+    world = World(tmp_path, monkeypatch)
+
+    def download(sources, pages):
+        assert pages == world.pages
+        world.have_pages()
+    monkeypatch.setattr(cli, "download", download)
+    assert cli.main(["docs"]) == 0
+    assert world.index.built == [[s["id"] for s in load_sources()]]
+    assert str(len(load_sources())) in capsys.readouterr().out
+
+
+def test_docs_says_why_a_page_could_not_be_downloaded(world, capsys, monkeypatch):
+    def download(sources, pages):
+        raise RuntimeError("could not download the page 'x'")
+    monkeypatch.setattr(cli, "download", download)
+    assert cli.main(["docs"]) == 2
+    assert "could not download" in capsys.readouterr().err
+
+
+# --- the examples ---
+
+def examples():
+    items = load_request(EXAMPLES / "vms.json")
+    expected = json.loads((EXAMPLES / "expected.json").read_text(encoding="utf-8"))
+    return {item.name: item for item in items}, expected
+
+
+def test_every_example_has_an_expected_answer():
+    items, expected = examples()
+    assert list(items) == NAMES and sorted(expected) == sorted(NAMES)
+
+
+def test_the_examples_carry_the_figures_of_the_table():
+    items, _ = examples()
+    figures = {name: (i.vm_size.removeprefix("Standard_"),
+                      i.load and (i.load.cpu_p95, i.load.memory_p99),
+                      i.monthly_cost, i.user_facing, i.raw.get("tags", {}).get("purpose"))
+               for name, i in items.items()}
+    assert figures == {
+        "web-vm-01": ("D4s_v5", (18, 26), 140.16, None, None),
+        "shop-vm-02": ("D4as_v5", (35, 55), None, None, None),
+        "api-vm-03": ("D2s_v5", (85, 70), None, None, None),
+        "batch-vm-04": ("D8s_v5", (35, 35), None, False, None),
+        "idle-vm-05": ("D4s_v5", (2, 10), None, None, None),
+        "new-vm-06": ("D4s_v5", None, None, None, None),
+        "standby-vm-07": ("D4s_v5", (2, 10), 140.16, None, "disaster-recovery-standby")}
+    assert items["new-vm-06"].missing == [
+        "3 hours of data, at least 7 days needed", "only 3 CPU samples, at least 84 needed",
+        "no memory data"]
+    assert not any(i.unsupported or i.notes or i.windows for i in items.values())
+    assert [name for name, i in items.items() if i.repo_path] == ["web-vm-01"]
+
+
+def test_the_expected_answers_are_those_of_the_table():
+    _, expected = examples()
+    d2 = ["resize:Standard_D2s_v5", "resize:Standard_D2as_v5"]
+    d4 = ["resize:Standard_D4s_v5", "resize:Standard_D4as_v5"]
+    assert {n: (e["outcome"], e["options"]) for n, e in expected.items()} == {
+        "web-vm-01": ("modify", d2), "shop-vm-02": ("keep", None),
+        "api-vm-03": ("modify", None), "batch-vm-04": ("modify", d4),
+        "idle-vm-05": ("modify", None), "new-vm-06": ("insufficient_data", None),
+        "standby-vm-07": ("keep", None)}
+
+
+def test_every_expected_change_can_be_chosen():
+    items, expected = examples()
+    for name, answer in expected.items():
+        if answer["outcome"] == "modify":
+            fitting = {o.id for o in vm_options(items[name], hourly)
+                       if o.action == "modify" and o.fits}
+            assert fitting and set(answer["options"] or []) <= fitting, name
+
+
+def test_the_standby_tag_reaches_the_model():
+    items, _ = examples()
+    item = items["standby-vm-07"]
+    [_, request] = start_messages(item, vm_options(item, hourly), [PASSAGE])
+    assert '"purpose": "disaster-recovery-standby"' in request.content
+
+
+def test_the_example_repository_is_found_by_the_locator():
+    assert shutil.which("rg"), "the locator needs ripgrep"
+    items, _ = examples()
+    found = find_files(items["web-vm-01"], "resize",
+                       FakeListChatModel(responses=['{"final": []}']))
+    assert found.status == "found"
+    assert {"infra/main.tf", ".github/workflows/deploy.yml"} <= {f.path for f in found.files}

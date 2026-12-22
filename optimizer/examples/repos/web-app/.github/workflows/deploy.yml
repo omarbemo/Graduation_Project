@@ -1,0 +1,21 @@
+# Made-up deployment for the example web-vm-01.
+name: deploy
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Restart the app on the VM
+        run: |
+          az vm run-command invoke --resource-group prod-rg --name web-vm-01 \
+            --command-id RunShellScript --scripts "systemctl restart web-app"
