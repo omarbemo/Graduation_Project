@@ -189,7 +189,8 @@ def test_missing_files_are_explained(files, said, pdf_text):
 def test_what_was_not_checked(pdf_text):
     text = pdf_text(run_of(changed()))
     assert "Network: no data" in text
-    assert "stricter limits were used" in text
+    assert ("unknown, so any smaller size was held to the stricter limits "
+            "(40% CPU, 60% memory, 40% network).") in " ".join(text.split())
     text = pdf_text(run_of(changed(vm(network=100, user_facing=False),
                                    files=CodeFiles(status="none"))))
     assert "Not checked" not in text

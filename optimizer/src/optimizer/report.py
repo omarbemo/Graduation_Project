@@ -15,6 +15,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import (CondPageBreak, KeepTogether, Paragraph, SimpleDocTemplate,
                                 Spacer, Table, TableStyle)
 
+from optimizer.calculator import STRICT
 from optimizer.inputs import VM_TYPE
 from optimizer.models import Option, ReviewResult, RunResult
 
@@ -343,8 +344,9 @@ def _not_checked(result: ReviewResult) -> list:
         lines.append("The code: not looked at, because related files are only searched "
                      "when a change is proposed.")
     if result.options and item.user_facing is None:
-        lines.append("Whether people use this VM directly: unknown, "
-                     "so the stricter limits were used.")
+        lines.append("Whether people use this VM directly: unknown, so any smaller size "
+                     f"was held to the stricter limits ({STRICT['cpu']}% CPU, "
+                     f"{STRICT['memory']}% memory, {STRICT['network']}% network).")
     if not lines:
         return []
     # A few short lines: one left over on the next page is easy to miss.

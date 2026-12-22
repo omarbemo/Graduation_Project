@@ -37,7 +37,10 @@ def make_llm(kind: str, model: str | None = None):
                 f"{ENV_FILE} (no spaces, no quotes needed) and save the file."
             )
         from langchain_nvidia_ai_endpoints import ChatNVIDIA  # reads NVIDIA_API_KEY
-        return ChatNVIDIA(model=model or "nvidia/nemotron-3-ultra-550b-a55b", temperature=0)
+        # The model's reasoning counts towards the limit: the default of 1024 left the
+        # answer empty. A longer reply also needs longer than the default 60 seconds.
+        return ChatNVIDIA(model=model or "nvidia/nemotron-3-ultra-550b-a55b", temperature=0,
+                          max_completion_tokens=8192, timeout=240)
     if kind == "ollama":
         from langchain_ollama import ChatOllama
         return ChatOllama(model=model or "llama3.1", temperature=0)
