@@ -1,0 +1,193 @@
+import pytest
+
+from builders import vm
+from optimizer.calculator import under_pressure, vm_options
+from optimizer.models import VmLoad
+
+PRICES = {
+    "Standard_D4s_v5": .192, "Standard_D2s_v5": .096, "Standard_D8s_v5": .384,
+    "Standard_D4as_v5": .172, "Standard_D2as_v5": .086, "Standard_E2s_v5": .126,
+    "Standard_E4s_v5": .252, "Standard_F2s_v2": .0846, "Standard_F4s_v2": .169,
+}
+NO_BILL = "list price for 730 hours, not your bill"
+
+
+def price_list(prices):
+    def hourly(size, region, windows, currency):
+        if size not in prices:
+            raise LookupError(f"no price for {size}")
+        return prices[size]
+
+    return hourly
+
+
+hourly = price_list(PRICES)
+
+
+def by_id(options, option_id):
+    [option] = [o for o in options if o.id == option_id]
+    return option
+
+
+def targets(options):
+    return [o.target for o in options]
+
+
+def test_shrink_options_for_a_quiet_vm():
+    options = vm_options(vm(), hourly)
+    assert targets(options) == [
+        "Standard_D4s_v5", "Standard_D2as_v5", "Standard_D2s_v5", "Standard_E2s_v5",
+        "Standard_F4s_v2", "Standard_D4as_v5", "Standard_F2s_v2"]
+    d2s = by_id(options, "resize:Standard_D2s_v5")
+    assert (d2s.monthly_cost, d2s.saving) == (70.08, 70.08)
+    assert d2s.expected == {"cpu": 36.0, "memory": 52.0}
+    assert d2s.limits == {"cpu": 40, "memory": 60}
+    assert (d2s.action, d2s.vcpus, d2s.memory_gib) == ("modify", 2, 8)
+    assert d2s.fits and d2s.problems == [] and d2s.assumptions == []
+    f2s = by_id(options, "resize:Standard_F2s_v2")
+    assert not f2s.fits and "memory 104.0%" in f2s.problems[0]
+
+
+def test_keep_shows_the_current_figures():
+    keep = vm_options(vm(), hourly)[0]
+    assert (keep.id, keep.action, keep.target) == ("keep", "keep", "Standard_D4s_v5")
+    assert (keep.monthly_cost, keep.saving, keep.fits) == (140.16, 0, True)
+    assert keep.expected == {"cpu": 18.0, "memory": 26.0}
+    assert keep.limits == {"cpu": 80, "memory": 80}
+    assert keep.problems == [] and keep.assumptions == []
+
+
+def test_cost_scales_the_bill_by_the_price_ratio():
+    options = vm_options(vm(monthly_cost=100.0), hourly)
+    d2s = by_id(options, "resize:Standard_D2s_v5")
+    assert (options[0].monthly_cost, d2s.monthly_cost, d2s.saving) == (100.0, 50.0, 50.0)
+
+
+def test_limits_are_looser_when_not_user_facing():
+    for user_facing, limit, fits in ((None, 40, False), (True, 40, False), (False, 80, True)):
+        options = vm_options(vm(cpu=35, user_facing=user_facing), hourly)
+        d2s = by_id(options, "resize:Standard_D2s_v5")
+        assert (d2s.expected["cpu"], d2s.limits["cpu"], d2s.fits) == (70.0, limit, fits)
+
+
+def test_same_capacity_is_not_held_to_the_strict_limit():
+    options = vm_options(vm(cpu=55, memory=40), hourly)
+    d4as = by_id(options, "resize:Standard_D4as_v5")
+    assert d4as.fits and d4as.limits == {"cpu": 80, "memory": 80}
+    assert not by_id(options, "resize:Standard_D2s_v5").fits
+
+
+@pytest.mark.parametrize("memory, expected, fits", [
+    (30, 60.0, True),        # exactly at the limit
+    (30.02, 60.0, True),     # shown as 60.0, so it must not read as too high
+    (30.1, 60.2, False),
+])
+def test_the_figure_shown_is_the_figure_compared(memory, expected, fits):
+    d2s = by_id(vm_options(vm(memory=memory), hourly), "resize:Standard_D2s_v5")
+    assert (d2s.expected["memory"], d2s.fits) == (expected, fits)
+
+
+def test_network_is_a_share_of_each_size():
+    options = vm_options(vm(network=2500), hourly)
+    assert options[0].expected["network"] == 20.0 and options[0].limits["network"] == 80
+    d2s = by_id(options, "resize:Standard_D2s_v5")          # same network, 12500
+    assert (d2s.expected["network"], d2s.limits["network"]) == (20.0, 80)
+    f2s = by_id(options, "resize:Standard_F2s_v2")          # less network, 5000
+    assert (f2s.expected["network"], f2s.limits["network"]) == (50.0, 40)
+    assert "network 50.0% is above the 40% limit" in f2s.problems
+
+
+def test_no_network_figure_leaves_the_key_out():
+    for option in vm_options(vm(), hourly):
+        assert "network" not in option.expected and "network" not in option.limits
+
+
+@pytest.mark.parametrize("cpu, memory, pressed", [
+    (80, 80, False), (80.04, 26, False), (80.1, 26, True), (18, 81, True),
+])
+def test_under_pressure(cpu, memory, pressed):
+    assert under_pressure(VmLoad(cpu_p95=cpu, memory_p99=memory)) is pressed
+
+
+def test_pressure_offers_larger_sizes_that_cost_more():
+    item = vm(cpu=85, memory=70, vm_size="Standard_D2s_v5", monthly_cost=70.08)
+    options = vm_options(item, hourly)
+    assert by_id(options, "resize:Standard_D4s_v5").saving == -70.08
+    assert all(o.fits for o in options)
+    assert options[0].problems == ["CPU 85.0% is above the 80% limit"]
+    assert targets(options) == [
+        "Standard_D2s_v5", "Standard_F4s_v2", "Standard_D4as_v5", "Standard_D4s_v5",
+        "Standard_E4s_v5"]
+
+
+def test_windows_never_crosses_the_temp_disk_line():
+    options = vm_options(vm(windows=True), hourly)
+    assert not [t for t in targets(options) if "_F" in t]
+    assert "Standard_D2s_v5" in targets(options)
+
+
+def test_linux_is_told_when_the_temp_disk_changes():
+    f4s = by_id(vm_options(vm(), hourly), "resize:Standard_F4s_v2")
+    assert f4s.assumptions == ["has a local temporary disk, unlike the current size"]
+    options = vm_options(vm(vm_size="Standard_F4s_v2"), hourly)
+    d2as = by_id(options, "resize:Standard_D2as_v5")
+    assert d2as.assumptions == ["has no local temporary disk, unlike the current size"]
+
+
+@pytest.mark.parametrize("windows, own_license, priced_as_windows", [
+    (False, False, False), (True, False, True), (True, True, False),
+])
+def test_own_windows_license_is_priced_like_linux(windows, own_license, priced_as_windows):
+    asked = set()
+
+    def record(size, region, windows, currency):
+        asked.add((region, windows, currency))
+        return hourly(size, region, windows, currency)
+
+    options = vm_options(vm(windows=windows, own_windows_license=own_license,
+                            currency="EUR"), record)
+    assert asked == {("eastus", priced_as_windows, "EUR")}
+    # The disk rule follows the operating system, whoever owns the licence.
+    assert ("Standard_F4s_v2" in targets(options)) is not windows
+
+
+@pytest.mark.parametrize("bill", [None, 0])
+def test_no_bill_uses_the_list_price(bill):
+    options = vm_options(vm(monthly_cost=bill), hourly)
+    assert options[0].monthly_cost == 140.16
+    assert by_id(options, "resize:Standard_D2s_v5").monthly_cost == 70.08
+    assert all(NO_BILL in o.assumptions for o in options)
+
+
+def test_idle_vm():
+    options = vm_options(vm(cpu=0), hourly)
+    assert by_id(options, "resize:Standard_D2s_v5").expected["cpu"] == 0.0
+
+
+@pytest.mark.parametrize("price", [None, 0, -1])
+def test_unpriced_candidate_is_skipped(price):
+    prices = {**PRICES, "Standard_D2s_v5": price}
+    if price is None:
+        del prices["Standard_D2s_v5"]
+    options = vm_options(vm(), price_list(prices))
+    assert "Standard_D2s_v5" not in targets(options)
+    assert "Standard_D2as_v5" in targets(options)
+
+
+@pytest.mark.parametrize("price", [None, 0])
+def test_unpriced_current_size_raises(price):
+    prices = {**PRICES, "Standard_D4s_v5": price}
+    if price is None:
+        del prices["Standard_D4s_v5"]
+    with pytest.raises(LookupError):
+        vm_options(vm(), price_list(prices))
+
+
+def test_equal_costs_are_ordered_by_name_and_only_six_are_kept():
+    # D16s_v5 may shrink to every 4, 8 and 16 vCPU size: more than six, all one price.
+    prices = dict.fromkeys(
+        ["Standard_F8s_v2", "Standard_E8s_v5", "Standard_D8s_v5", "Standard_D8as_v5",
+         "Standard_E4s_v5", "Standard_D4s_v5", "Standard_D4as_v5"], .1)
+    prices["Standard_D16s_v5"] = .8
+    options = vm_options(vm(cpu=5, memory=5, vm_size="Standard_D16s_v5"), price_list(prices))
+    assert targets(options)[1:] == sorted(set(prices) - {"Standard_D16s_v5"})[:6]

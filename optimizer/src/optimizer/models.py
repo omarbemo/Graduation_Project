@@ -1,5 +1,6 @@
 """Data types shared by the workflow steps."""
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -30,3 +31,22 @@ class ReviewItem(BaseModel):
     unsupported: str | None = None         # why this version cannot review it
     notes: list[str] = []
     raw: dict = {}
+
+
+Action = Literal["keep", "modify", "migrate"]
+
+
+class Option(BaseModel):
+    """One thing that could be done with a resource, with figures worked out by code."""
+    id: str                                # "keep" or "resize:<size>"
+    action: Action
+    target: str                            # VM size
+    vcpus: int
+    memory_gib: int
+    monthly_cost: float
+    saving: float                          # negative when it costs more
+    expected: dict[str, float]             # percent: cpu, memory, network (if known)
+    limits: dict[str, float]               # same keys
+    fits: bool
+    problems: list[str] = []
+    assumptions: list[str] = []

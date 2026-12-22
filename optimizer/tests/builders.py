@@ -1,4 +1,5 @@
 """Made-up backend data for tests."""
+from optimizer.models import ReviewItem, VmLoad
 
 VM_ID = ("/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg"
          "/providers/Microsoft.Compute/virtualMachines/web-vm-01")
@@ -35,3 +36,16 @@ def vm_payload(**changes) -> dict:
     }
     return {"resources": [resource], "metrics": [window(good_metrics())],
             "costs": [{"azureResourceId": VM_ID, "monthlyCost": 140.16, "currency": "USD"}]}
+
+
+def vm(cpu=18, memory=26, network=None, **changes) -> ReviewItem:
+    """A checked Linux D4s_v5, ready to review. `changes` overwrite item fields."""
+    fields = {
+        "id": "vm-1", "name": "web-vm-01", "type": "Microsoft.Compute/virtualMachines",
+        "region": "eastus", "azure_resource_id": VM_ID, "vm_size": "Standard_D4s_v5",
+        "monthly_cost": 140.16, "currency": "USD", "hours_of_data": 168,
+        "user_facing": None,
+        "load": VmLoad(cpu_p95=cpu, memory_p99=memory, network_p95_mbps=network),
+        **changes,
+    }
+    return ReviewItem(**fields)
