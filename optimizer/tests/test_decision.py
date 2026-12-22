@@ -1,0 +1,223 @@
+import json
+
+import pytest
+
+from builders import VM_ID, vm
+from mini_rag.doc_index import Passage
+from optimizer.calculator import vm_options
+from optimizer.decision import check_decision, correction, read_reply, start_messages
+from optimizer.models import Decision, Reason
+
+PRICES = {"Standard_D4s_v5": .192, "Standard_D2s_v5": .096, "Standard_F2s_v2": .0846,
+          "Standard_D8s_v5": .384}
+SUBSCRIPTION = "12345678-1234-abcd-9876-123456789abc"
+GOOD_QUOTE = "P95 of CPU and Outbound Network utilization at 40% or lower"
+
+
+def passage(passage_id, text):
+    return Passage(id=passage_id, doc_id=passage_id.split("#")[0], title="Resize rules",
+                   url="https://learn.microsoft.com/x", updated="2026-04-01",
+                   heading="Resize recommendations", text=text, score=1.0)
+
+
+passages = [
+    passage("advisor-resize#4",
+            "For user-facing workloads, Advisor looks for:\n\n"
+            "- P95 of CPU and Outbound Network utilization at **40% or lower** on the "
+            "[recommended SKU](/azure/virtual-machines/sizes_(general)).\n"
+            "- P99 of memory `utilization` at 60%&nbsp;or lower."),
+    passage("waf-vm#2",
+            "Don\u2019t resize a machine that\u2019s \u201cidle by design\u201d. Keep CPU "
+            "&lt;= 1,024 units for the   standby\nrole."),
+]
+
+
+def hourly(size, region, windows, currency):
+    if size not in PRICES:
+        raise LookupError(size)
+    return PRICES[size]
+
+
+options = vm_options(vm(), hourly)
+
+
+def decision(text="CPU stays within the limit.", passage_id="advisor-resize#4",
+             quote=GOOD_QUOTE, **changes):
+    fields = {"action": "modify", "option_id": "resize:Standard_D2s_v5",
+              "reasons": [Reason(text=text, passage_id=passage_id, quote=quote)],
+              "risks": [], **changes}
+    return Decision(**fields)
+
+
+def joined(messages):
+    return "".join(m.content for m in messages)
+
+
+def prompt(item=None, choices=None):
+    item = item or vm()
+    return joined(start_messages(item, choices or options, passages))
+
+
+def check(d):
+    return check_decision(d, options, passages, prompt())
+
+
+# --- the checks ---
+
+def test_good_decision_has_no_problems():
+    assert check(decision()) == []
+
+
+@pytest.mark.parametrize("change, words", [
+    ({"option_id": "resize:Standard_X"}, "option"),
+    ({"option_id": "resize:Standard_F2s_v2"}, "does not fit"),
+    ({"action": "keep"}, "action"),
+    ({"reasons": []}, "reason"),
+    ({"quote": "Azure always recommends the smallest size"}, "quote"),
+    ({"quote": "CPU"}, "20 characters"),
+    ({"quote": "**CPU**      &nbsp;      **and**"}, "20 characters"),
+    ({"passage_id": "advisor-resize#99"}, "passage"),
+    ({"passage_id": "waf-vm#2"}, "not in passage"),
+    ({"text": "   "}, "empty"),
+    ({"text": "This saves 95% of the bill."}, "95"),
+    ({"risks": ["It may need 12 vCPUs."]}, "12")])
+def test_bad_decisions_are_named(change, words):
+    [problem] = check(decision(**change))
+    assert words in problem
+
+
+@pytest.mark.parametrize("quote", [
+    "P95 of CPU and Outbound Network utilization at **40% or lower** on the recommended SKU",
+    "p99 of MEMORY utilization at 60% or lower",
+    "P95 of CPU and Outbound Network\n utilization at 40% or lower on the [recommended SKU](x)",
+])
+def test_quote_may_drop_markdown(quote):
+    assert check(decision(quote=quote)) == []
+
+
+@pytest.mark.parametrize("quote", [
+    "Don't resize a machine that's \"idle by design\".",
+    "Keep CPU <= 1,024 units for the standby role.",
+    "Keep CPU &lt;= 1,024 units for the standby role.",
+])
+def test_quote_may_drop_markdown_and_curly_quotes(quote):
+    assert check(decision(passage_id="waf-vm#2", quote=quote)) == []
+
+
+@pytest.mark.parametrize("text", [
+    "It costs $70.08 a month.",
+    "It costs 70.080 USD, saving -70.08.",
+    "The limit is 1024 units.",
+    "Standard_D2s_v5 meets the P95 rule in advisor-resize#4.",
+    "Memory goes to 52% on 2 vCPUs.",
+])
+def test_given_figures_and_names_are_accepted(text):
+    assert check(decision(text=text)) == []
+
+
+@pytest.mark.parametrize("text, number", [
+    ("This saves 95% of the bill.", "95"),
+    ("It saves 841 a year.", "841"),
+    ("It saves $1,681.92.", "1,681.92"),
+    ("The load is 3.5.Then it grows.", "3.5"),
+])
+def test_invented_figures_are_caught(text, number):
+    [problem] = check(decision(text=text))
+    assert f"number {number} " in problem
+
+
+# --- reading the reply ---
+
+def reply(**changes):
+    return json.dumps({"final": {**decision().model_dump(), **changes}})
+
+
+def test_reply_is_read_from_fences_and_prose():
+    d, problems = read_reply(f"Here you go:\n```json\n{reply()}\n```")
+    assert d == decision() and problems == []
+
+
+def test_unreadable_reply():
+    d, problems = read_reply("sorry")
+    assert d is None and len(problems) == 1
+
+
+@pytest.mark.parametrize("text", [
+    "", "{", '{"tool": "grep"}', '{"final": []}', '{"final": "keep"}', '{"final": {}}',
+    reply(action="delete"), reply(reasons=[{"text": "x" * 5000}]), reply(risks=None),
+    '{"final": ' * 100_000, '{"final": ' + "9" * 10_000 + "}",
+])
+def test_bad_replies_give_short_problems_and_never_raise(text):
+    d, problems = read_reply(text)
+    assert d is None
+    assert problems and all(len(p) < 200 for p in problems)
+
+
+def test_missing_field_is_named():
+    d, problems = read_reply('{"final": {"action": "keep", "reasons": []}}')
+    assert d is None and "option_id" in " ".join(problems)
+
+
+def test_long_ids_are_not_repeated_in_full():
+    problems = check(decision(option_id="x" * 5000, passage_id="y" * 5000))
+    assert all(len(p) < 200 for p in problems)
+
+
+def test_correction_lists_the_problems_and_the_shape():
+    text = correction(["first problem", "second problem"])
+    assert "- first problem\n- second problem" in text
+    assert '{"final": {"action": ' in text
+
+
+# --- the prompt ---
+
+def test_prompt_order():
+    text = prompt()
+    places = [text.index(part) for part in (
+        "Rules:", "RESOURCE", "OPTIONS", "PASSAGES", "advisor-resize#4\n")]
+    assert places == sorted(places)
+
+
+def test_prompt_shows_the_resource():
+    item = vm(network=12.34, notes=["operating system not given, priced as Linux"],
+              raw={"tags": {"env": "prod"}})
+    text = prompt(item, vm_options(item, hourly))
+    for part in ("web-vm-01", "eastus", "Standard_D4s_v5", "Linux", "18.0%", "26.0%",
+                 "12.3 Mbps", "Days of data: 7", "User-facing: unknown",
+                 '{"env": "prod"}', "operating system not given"):
+        assert part in text
+
+
+@pytest.mark.parametrize("user_facing, word", [(True, "yes"), (False, "no")])
+def test_prompt_says_whether_users_wait_for_it(user_facing, word):
+    assert f"User-facing: {word}" in prompt(vm(user_facing=user_facing, windows=True))
+    assert "Windows" in prompt(vm(windows=True))
+
+
+def test_prompt_shows_the_problems_of_keep():
+    item = vm(cpu=95)
+    text = prompt(item, vm_options(item, lambda *_: .192)[:1])
+    assert "CPU 95.0% is above the 80% limit" in text
+
+
+@pytest.mark.parametrize("raw", [{}, {"tags": None}, {"tags": {}}])
+def test_prompt_without_tags(raw):
+    assert "Tags: none" in prompt(vm(raw=raw))
+
+
+def test_prompt_hides_the_subscription():
+    resource_id = VM_ID.replace("00000000-0000-0000-0000-000000000000", SUBSCRIPTION)
+    tags = {
+        f"hidden-link:/subscriptions/{SUBSCRIPTION}/x": "Resource",
+        "link": "/SUBSCRIPTIONS/other/resourceGroups/a",
+        "owner-sub": SUBSCRIPTION.upper(),
+        SUBSCRIPTION: "name only",
+        "env": "prod",
+    }
+    item = vm(azure_resource_id=resource_id, repo_path="/home/someone/repo",
+              raw={"tags": tags, "id": "backend-id-77", "azureResourceId": resource_id})
+    text = prompt(item)
+    assert '{"env": "prod"}' in text
+    assert SUBSCRIPTION not in text.lower() and "/subscriptions/" not in text.lower()
+    assert "/home/someone" not in text and "backend-id-77" not in text
+    assert "vm-1" not in text

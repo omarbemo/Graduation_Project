@@ -50,3 +50,17 @@ class Option(BaseModel):
     fits: bool
     problems: list[str] = []
     assumptions: list[str] = []
+
+
+class Reason(BaseModel):
+    text: str                              # the model's own explanation
+    passage_id: str
+    quote: str                             # copied from that passage
+
+
+class Decision(BaseModel):
+    """What the model chose. Nothing here is trusted until it has been checked."""
+    action: Action
+    option_id: str
+    reasons: list[Reason]
+    risks: list[str] = []
