@@ -30,6 +30,8 @@ mini-rag = { path = "../Mini-RAG", editable = true }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# PyMuPDF's own bindings warn on import; nothing here can change that.
+filterwarnings = ["ignore:builtin type .* has no __module__:DeprecationWarning"]
 
 [build-system]
 requires = ["uv_build>=0.12.5,<0.14.0"]
