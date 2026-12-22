@@ -50,3 +50,26 @@ walks a repo: it indexes only the file list you pass to `sync`.
 - It stores no text: Qdrant holds only `{path, start, end, sha256}` per chunk. The
   reranker gets its text from your `read_lines` callback (without it, no rerank).
 - Not thread-safe; serialise calls per repo.
+
+## Document index (library use)
+
+`mini_rag.doc_index.DocIndex` searches Markdown guidance pages (hybrid + rerank) and
+returns passages in the page's own words, so a quote can be checked against them.
+
+    from pathlib import Path
+    from mini_rag.doc_index import Doc, DocIndex
+
+    idx = DocIndex.default(Path("~/.cache/docs").expanduser())  # same local models as RepoIndex
+    idx.build([Doc(id="resize", title="Resize a VM", url="https://...", updated="2026-04-01",
+                   tags=("vm",), text=markdown)])
+    passages = idx.search("when should a VM be resized", tag="vm", k=8, pool=15)
+
+- `chunk_markdown` splits at headings, then between paragraphs, list items and table
+  rows, into at most 1500 characters. A split table repeats its header rows; a longer
+  block is split at sentence ends. Front matter is dropped.
+- One collection per tag: a search never sees pages of another tag.
+- The page title and heading path are embedded and reranked with each passage, but
+  `Passage.text` is only the page's text. `Passage.heading` leaves out the `#` title.
+- `build` returns the number of passages stored, or 0 when documents, embedder and
+  splitter are unchanged. Any change rebuilds everything.
+- Not thread-safe; serialise calls per index folder.
