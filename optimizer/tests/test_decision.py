@@ -222,6 +222,17 @@ def test_plain_quote_is_what_gets_printed():
     assert plain_quote("**P99** of `Memory`") == "P99 of Memory"
 
 
+def test_plain_quote_keeps_a_range():
+    assert (plain_quote("between 40 \u2013 60 percent of the limit")
+            == "between 40 - 60 percent of the limit")
+
+
+@pytest.mark.parametrize("quote", ["- - - - - - - - - - - -", "CPU - - - - - - - - - -"])
+def test_formatting_marks_do_not_make_a_quote_long_enough(quote):
+    [problem] = check(decision(quote=quote))
+    assert "20 characters" in problem
+
+
 def test_twenty_is_not_a_given_figure():
     [problem] = check(decision(text="This saves 20% of the bill."))
     assert "number 20 " in problem

@@ -186,7 +186,7 @@ def _reason_problems(reason: Reason, texts: dict[str, str]) -> list[str]:
     problems = []
     if not reason.text.strip():
         problems.append("the text is empty.")
-    quote = plain_quote(reason.quote)
+    quote = _without_marks(plain_quote(reason.quote))
     if len(quote) < MIN_QUOTE:
         problems.append(f"the quote must be at least {MIN_QUOTE} characters.")
     elif reason.passage_id not in texts:
@@ -198,7 +198,7 @@ def _reason_problems(reason: Reason, texts: dict[str, str]) -> list[str]:
 
 
 def plain_quote(text: str) -> str:
-    """A quote exactly as it is checked, so that the report can print the same words."""
+    """A quote cleaned for the report: the words that are checked, ranges left whole."""
     # Models often wrap a quote in quotation marks or end it with dots.
     return _plain(text).lstrip(" \"'").rstrip(" \"'.\u2026")
 
@@ -207,7 +207,7 @@ def _is_in(quote: str, passage: str) -> bool:
     """Whole words and numbers only: "suitable" is not a quote of "unsuitable"."""
     pattern = (r"(?<![\w-])(?<!\d[.,])" + re.escape(quote.casefold())
                + r"(?![\w-])(?![.,]\d)")
-    return re.search(pattern, _plain(passage).casefold()) is not None
+    return re.search(pattern, _without_marks(_plain(passage)).casefold()) is not None
 
 
 def _plain(text: str) -> str:
@@ -217,9 +217,16 @@ def _plain(text: str) -> str:
     text = text.replace("*", "").replace("`", "").replace("|", " ")
     text = text.translate(str.maketrans("\u2018\u2019\u201c\u201d", "''\"\""))
     text = text.translate(str.maketrans(dict.fromkeys(DASHES, "-")))
-    # Whole words of list, heading or table marks. ">" and "<=" stay: they change meaning.
-    words = [w for w in text.split() if not re.fullmatch(r":?-+:?|#+", w)]
-    return " ".join(words)
+    return " ".join(text.split())
+
+
+def _without_marks(text: str) -> str:
+    """Drops words made only of list, heading or table marks, which copies often lose.
+
+    For comparing only: a lone dash can also be a range. ">" and "<=" stay, as they
+    change the meaning.
+    """
+    return " ".join(w for w in text.split() if not re.fullmatch(r":?-+:?|#+", w))
 
 
 def _number_problems(d: Decision, prompt_text: str) -> list[str]:
