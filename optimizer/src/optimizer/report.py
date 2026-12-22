@@ -12,8 +12,8 @@ from xml.sax.saxutils import escape
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
-from reportlab.platypus import (CondPageBreak, Paragraph, SimpleDocTemplate, Spacer, Table,
-                                TableStyle)
+from reportlab.platypus import (CondPageBreak, KeepTogether, Paragraph, SimpleDocTemplate,
+                                Spacer, Table, TableStyle)
 
 from optimizer.inputs import VM_TYPE
 from optimizer.models import Option, ReviewResult, RunResult
@@ -23,6 +23,8 @@ PALE_GREEN, PALE_BLUE, PALE_TEXT = "#EAF4F3", "#F0F5F8", "#C1E9E3"
 RED = "#A3341F"                     # only for what must not be missed
 WIDTH = 502                         # A4 less the margins, in points
 MOST_FILES = 10
+NAME_CUT = 40                       # characters of a name in the overview
+NETWORK_NOTE = "network not checked"        # how `inputs` starts that note
 CHANGES = ("modify", "migrate")
 OUTCOMES = {"modify": "MODIFY", "migrate": "MIGRATE", "keep": "KEEP",
             "insufficient_data": "NOT ENOUGH DATA", "needs_review": "NEEDS A PERSON"}
@@ -48,7 +50,7 @@ def write_pdf(run: RunResult, path: Path) -> None:
         canvas.drawString(46, 34, "AZURE   /   PROPOSED CHANGES")
         canvas.drawRightString(A4[0] - 46, 34, f"{_safe(run.currency)}     /     {doc.page:02}")
 
-    story = _summary(run)
+    story = _summary(run) + _overview(run)
     for result in run.results:
         story += _resource(result, run.currency)
     SimpleDocTemplate(str(path), pagesize=A4, leftMargin=40, rightMargin=40, topMargin=42,
@@ -106,9 +108,11 @@ def _difference(saving: float, currency: str) -> str:
     return f"costs {_money(saving, currency)} more a month"
 
 
-def _table(rows: list[list[Paragraph]], widths: list[int], background: str) -> Table:
-    """Never split: every table here is a few short rows."""
-    table = Table(rows, colWidths=widths, splitByRow=0, spaceBefore=4, spaceAfter=4)
+def _table(rows: list[list[Paragraph]], widths: list[int], background: str,
+           long=False) -> Table:
+    """Only a long table may split, and it then repeats its first row."""
+    table = Table(rows, colWidths=widths, splitByRow=int(long), repeatRows=int(long),
+                  spaceBefore=4, spaceAfter=4)
     table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(background)),
                                ("VALIGN", (0, 0), (-1, -1), "TOP"),
                                ("LEFTPADDING", (0, 0), (-1, -1), 12),
@@ -117,10 +121,11 @@ def _table(rows: list[list[Paragraph]], widths: list[int], background: str) -> T
     return table
 
 
-def _columns(rows: list[list[str]], widths: list[int]) -> Table:
-    """A light table whose first row names the columns."""
+def _columns(rows: list[list], widths: list[int], long=False) -> Table:
+    """A light table whose first row names the columns. A cell is text or a paragraph."""
     head = [_p(text.upper(), 8, GREEN, True) for text in rows[0]]
-    return _table([head, *([_p(text) for text in row] for row in rows[1:])], widths, PALE_BLUE)
+    body = [[c if isinstance(c, Paragraph) else _p(c) for c in row] for row in rows[1:]]
+    return _table([head, *body], widths, PALE_BLUE, long)
 
 
 # --- the first page ---
@@ -138,8 +143,11 @@ def _summary(run: RunResult) -> list:
     counted = "   /   ".join([reviewed, *(f"{n} {word}" for n, word in counts if n)])
 
     what = "EXTRA COST" if run.monthly_saving < 0 else "SAVING"
+    savings = [r.chosen.saving for r in run.results if r.chosen and r.outcome in CHANGES]
+    net = "NET " if any(s > 0 for s in savings) and any(s < 0 for s in savings) else ""
     money = [run.monthly_saving, run.monthly_saving * 12]
-    box = _table([[_p(f"{period} {what}", 10, PALE_TEXT, True) for period in ("MONTHLY", "ANNUAL")],
+    box = _table([[_p(f"{net}{period} {what}", 10, PALE_TEXT, True)
+                   for period in ("MONTHLY", "ANNUAL")],
                   [_p(_money(n, run.currency), 24, "#FFFFFF", True) for n in money]],
                  [WIDTH // 2] * 2, NAVY)
     note = _table([[_p("Proposed changes. Nothing was changed in Azure.", 11, bold=True)]],
@@ -153,11 +161,34 @@ def _summary(run: RunResult) -> list:
            "and savings plans are not included.", 9, GREY)]
 
 
+def _overview(run: RunResult) -> list:
+    """One row per resource, so that page 1 already says where to look."""
+    if not run.results:
+        return []
+    rows = [["Resource", "Outcome", "Monthly change"]]
+    for result in run.results:
+        name = _safe(result.item.name)
+        if len(name) > NAME_CUT:
+            name = name[:NAME_CUT - 3] + "..."
+        outcome = OUTCOMES[result.outcome]
+        keep = _keep_of(result)
+        if keep and keep.problems:
+            outcome += f', <font color="{RED}">over a limit today</font>'
+        change = "-"
+        if result.chosen and result.outcome in CHANGES and result.chosen.saving:
+            change = _difference(result.chosen.saving, run.currency).removesuffix(" a month")
+        rows.append([_p(name, 9), _markup(outcome, 9), _p(change, 9)])
+    # Not `_heading`: keeping it with the table would move a long one off page 1.
+    return [_p("Overview", 12, bold=True, spaceBefore=12, spaceAfter=3),
+            _columns(rows, [212, 182, 108], long=True)]
+
+
 # --- one resource ---
 
 def _keep_of(result: ReviewResult) -> Option | None:
     """The option that shows what the VM costs and carries today."""
     return next((o for o in result.options if o.id == "keep"), None)
+
 
 def _resource(result: ReviewResult, currency: str) -> list:
     item = result.item
@@ -166,6 +197,7 @@ def _resource(result: ReviewResult, currency: str) -> list:
     if not item.unsupported:                        # its metrics were never read
         days = round(item.hours_of_data / 24, 1)
         about.append(f"{days:g} day{'' if days == 1 else 's'} of data")
+    about.append(f"ID {item.id}")                   # names can look alike once made safe
     colour = GREEN if result.outcome in (*CHANGES, "keep") else RED
     story = [
         CondPageBreak(200), Spacer(1, 18),
@@ -182,6 +214,11 @@ def _resource(result: ReviewResult, currency: str) -> list:
         missing = result.outcome == "insufficient_data"
         story += [_heading("What is missing" if missing else "What went wrong"),
                   *(_p(f"- {problem}") for problem in result.problems)]
+        if _keep_of(result):                        # a person now has to decide with these
+            story += [GAP, *_costs(result, currency), *_load(result),
+                      *_others(result, currency)]
+        else:
+            story += _assumptions(result)
     return story + _not_checked(result)
 
 
@@ -201,22 +238,33 @@ def _costs(result: ReviewResult, currency: str) -> list:
             ["Current", item.vm_size, _money(_keep_of(result).monthly_cost, currency)]]
     if changes:
         rows.append(["Proposed", chosen.target, _money(chosen.monthly_cost, currency)])
-    story = [_columns(rows, [110, 232, 160])]
+    table = _columns(rows, [110, 232, 160])
+    table.keepWithNext = changes                    # the saving belongs under it
+    story = [table]
     if changes:
         said = _difference(chosen.saving, currency)
         if chosen.saving:
             said += f" ({_money(chosen.saving * 12, currency)} a year)"
         story.append(_p(f"{said[0].upper()}{said[1:]}", 12,
-                        GREEN if chosen.saving >= 0 else RED, True, keepWithNext=True))
-    assumptions = [*chosen.assumptions, *item.notes]
-    if assumptions:
-        story.append(_p(f"Assumptions: {'; '.join(assumptions)}.", 9, GREY, spaceBefore=3))
-    return story
+                        GREEN if chosen.saving >= 0 else RED, True))
+    return story + _assumptions(result)
+
+
+def _assumptions(result: ReviewResult) -> list:
+    """What the figures rest on. The network note is said under "Not checked"."""
+    if result.item.unsupported:                     # nothing was worked out from them
+        return []
+    option = result.chosen or _keep_of(result)
+    said = [*(option.assumptions if option else []),
+            *(n for n in result.item.notes if not n.startswith(NETWORK_NOTE))]
+    if not said:
+        return []
+    return [_p(f"Assumptions: {'; '.join(said)}.", 9, GREY, spaceBefore=3)]
 
 
 def _load(result: ReviewResult) -> list:
     """Each dimension with its limit, and today's load beside the expected one."""
-    chosen = result.chosen
+    chosen = result.chosen or _keep_of(result)
     today = _keep_of(result).expected
     changes = result.outcome in CHANGES
     rows = [["", "Today", *(["After the change"] if changes else []), "Limit"]]
@@ -247,7 +295,9 @@ def _others(result: ReviewResult, currency: str) -> list:
     others = [o for o in result.options if o != result.chosen]
     if not others:
         return []
-    return [_heading("Other options considered"),
+    heading = ("Other options considered" if result.chosen
+               else "Options calculated (none was chosen)")
+    return [_heading(heading),
             *(_p(_option(o, currency), spaceAfter=3) for o in others)]
 
 
@@ -266,27 +316,36 @@ def _files(result: ReviewResult) -> list:
     if not files or files.status in ("no_repo", "failed"):      # said under "Not checked"
         return []
     story = [_heading("Files related to this resource")]
-    for found in files.files[:MOST_FILES]:
+    if files.note:                                  # first: it says how far to trust them
+        story.append(_p(f"Note: {files.note}.", 9, GREY, spaceAfter=3, keepWithNext=True))
+    more = len(files.files) - MOST_FILES
+    for number, found in enumerate(files.files[:MOST_FILES], 1):
         line = "" if found.line is None else f", line {found.line}"
-        story.append(_p(f"{found.path}{line}: {found.why}", spaceAfter=3))
-    if len(files.files) > MOST_FILES:
-        story.append(_p(f"and {len(files.files) - MOST_FILES} more in results.json", color=GREY))
-    if files.note:
-        story.append(_p(f"Note: {files.note}.", 9, GREY))
+        story.append(_p(f"{found.path}{line}: {found.why}", spaceAfter=3,
+                        keepWithNext=more > 0 and number == MOST_FILES))
+    if more > 0:
+        story.append(_p(f"and {more} more in results.json", color=GREY))
     return story
 
 
 def _not_checked(result: ReviewResult) -> list:
     item, files, lines = result.item, result.files, []
-    if item.load and item.load.network_p95_mbps is None:
+    network = next((n for n in item.notes if n.startswith(NETWORK_NOTE)), None)
+    if network:                                     # there was data, but unusable
+        lines.append(f"{network[0].upper()}{network[1:]}.")
+    elif item.load and item.load.network_p95_mbps is None:
         lines.append("Network: no data.")
     if files and files.status in ("no_repo", "failed"):
         lines.append(f"The code: {files.note or 'it could not be searched'}.")
     elif not files and result.outcome in CHANGES:
         lines.append("The code: related files were not looked for.")
+    elif not files and result.options:
+        lines.append("The code: not looked at, because related files are only searched "
+                     "when a change is proposed.")
     if result.options and item.user_facing is None:
         lines.append("Whether people use this VM directly: unknown, "
                      "so the stricter limits were used.")
     if not lines:
         return []
-    return [_heading("Not checked"), *(_p(f"- {line}") for line in lines)]
+    # A few short lines: one left over on the next page is easy to miss.
+    return [KeepTogether([_heading("Not checked"), *(_p(f"- {line}") for line in lines)])]

@@ -93,6 +93,10 @@ def test_no_passages_needs_a_person_without_a_model_call():
     assert result.options and result.chosen is None
 
 
+GAVE_UP = ("The model gave no answer that passed the checks in 3 calls; "
+           "the reasons for refusing its last answer follow.")
+
+
 def test_bad_answer_is_retried_with_the_problem():
     result, llm, _ = review(None, BAD, GOOD)
     assert result.outcome == "modify" and result.problems == []
@@ -108,13 +112,14 @@ def test_figures_are_checked_against_the_first_prompt_only():
     """The bad answer's made-up number is repeated in the correction, and stays made up."""
     invented = GOOD.replace("CPU stays low.", "It saves 87 percent.")
     result, _, _ = review(None, invented)
-    assert result.outcome == "needs_review" and "87" in result.problems[0]
+    assert result.outcome == "needs_review" and "87" in result.problems[1]
 
 
 def test_three_bad_answers_need_a_person():
     result, llm, asked = review(None, BAD, BAD, BAD, GOOD)
     assert result.outcome == "needs_review" and len(llm.seen) == 3
-    assert "not in the list" in result.problems[0]
+    assert result.problems[0] == GAVE_UP
+    assert "not in the list" in result.problems[1]
     assert result.options and result.chosen is None and result.reasons == []
     assert asked == []
 
@@ -123,7 +128,7 @@ def test_three_bad_answers_need_a_person():
 def test_a_call_without_an_answer_is_one_of_the_three(nothing):
     result, llm, _ = review(None, nothing, nothing, nothing, GOOD)
     assert result.outcome == "needs_review" and len(llm.seen) == 3
-    assert result.problems == ["The model gave no answer."]
+    assert result.problems == [GAVE_UP, "The model gave no answer."]
     # Our correction, not the locator's, and only one for each failed call.
     sent = llm.seen[1]
     assert len(sent) == len(llm.seen[0]) + 1

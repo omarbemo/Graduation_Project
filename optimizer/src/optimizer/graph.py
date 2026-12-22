@@ -31,6 +31,9 @@ log = logging.getLogger(__name__)
 
 MAX_CALLS = 3                       # the first answer and two retries
 NO_ANSWER = "The model gave no answer."
+# The problems are worded for the model; this tells a reader of the report so.
+GAVE_UP = (f"The model gave no answer that passed the checks in {MAX_CALLS} calls; "
+           "the reasons for refusing its last answer follow.")
 NO_PASSAGES = ("the document search found no passages, "
                "so there is no basis for a decision")
 
@@ -158,7 +161,7 @@ def _check_answer(state: State) -> State:
     if not problems:
         return {"outcome": decision.action, "decision": decision, "problems": []}
     if state["calls"] >= MAX_CALLS:
-        return {"outcome": "needs_review", "problems": problems}
+        return {"outcome": "needs_review", "problems": [GAVE_UP, *problems]}
     bad_answer = [AIMessage(state["reply"])] if answered else []
     return {"messages": [*state["messages"], *bad_answer,
                          HumanMessage(correction(problems))]}

@@ -245,3 +245,89 @@ def test_json_has_no_raw_payload(tmp_path):
     assert "payload" not in written and "someone" not in written
     assert saved["azure_resource_id"] == item.azure_resource_id
     assert data["monthly_saving"] == 70.08
+
+
+# --- what a reader must not be misled about ---
+
+NOT_LOOKED = ("The code: not looked at, because related files are only searched when a "
+              "change is proposed.")
+UNDECIDED = "The model gave no answer that passed the checks."
+
+
+def undecided(item=None):
+    item = item or vm()
+    return ReviewResult(item=item, outcome="needs_review",
+                        options=vm_options(item, hourly), problems=[UNDECIDED])
+
+
+@pytest.mark.parametrize("result", [kept(), undecided()], ids=["keep", "needs a person"])
+def test_code_that_was_not_searched_is_said(result, pdf_text):
+    assert NOT_LOOKED in pdf_text(run_of(result))
+
+
+def test_the_network_note_replaces_no_data(pdf_text):
+    item = vm(notes=["network not checked: only 10 samples, at least 84 needed"])
+    text = pdf_text(run_of(changed(item)))
+    assert "Network not checked: only 10 samples, at least 84 needed." in text
+    assert "Network: no data" not in text and "Assumptions" not in text
+    assert text.count("only 10 samples") == 1
+
+
+def test_notes_are_kept_without_a_decision(pdf_text):
+    item = vm(notes=["operating system not given, priced as Linux",
+                     "network not checked: no usable figure"])
+    text = pdf_text(run_of(undecided(item)))
+    assert "Assumptions: operating system not given, priced as Linux." in text
+    assert "Network not checked: no usable figure." in text
+
+
+def test_a_person_gets_the_figures_to_decide_with(pdf_text):
+    text = pdf_text(run_of(undecided(vm(monthly_cost=None))))
+    for part in ("Current Standard_D4s_v5 $140.16", "CPU 18.0% 80%", "Memory 26.0% 80%",
+                 "Options calculated (none was chosen)",
+                 "Keep Standard_D4s_v5: $140.16 a month",
+                 "Resize to Standard_D2s_v5: $70.08 a month",
+                 "Assumptions: list price for 730 hours, not your bill."):
+        assert part in text
+    assert "Proposed $" not in text and "Why" not in text
+
+
+def test_the_backend_id_tells_equal_names_apart(pdf_text):
+    text = pdf_text(run_of(changed(vm(name="خادم", id="vm-41")),
+                           kept(vm(name="جهاز", id="vm-42"))))
+    assert "ID vm-41" in text and "ID vm-42" in text
+
+
+def test_the_overview_has_a_row_per_resource(pdf_text):
+    saves = changed(vm(name="a" * 60, id="1"))
+    costs = changed(vm(name="bigger", id="2"))
+    costs.chosen.saving = -140.16
+    busy = kept(vm(cpu=92, name="busy", id="3"))
+    calm = kept(vm(name="calm", id="4"))
+    text = pdf_text(run_of(saves, costs, busy, calm))
+    start, end = "Overview", "calm KEEP -"          # the calm VM is the last row
+    table = text[text.index(start):text.index(end) + len(end)]
+    assert "a" * 37 + "..." in table and "a" * 38 not in table
+    assert "MODIFY saves $70.08" in table
+    assert "bigger MODIFY costs $140.16 more" in table
+    assert "busy KEEP, over a limit today -" in table
+    assert table.count("over a limit today") == 1
+
+
+def test_a_long_overview_splits_over_pages(tmp_path):
+    results = [kept(vm(name=f"vm-number-{n:02}", id=str(n))) for n in range(80)]
+    pages = [page.get_text() for page in read_pdf(run_of(*results), tmp_path)]
+    first_rows = [text for text in pages if "OUTCOME" in text]      # the repeated head
+    assert len(first_rows) > 1 and "OUTCOME" in pages[0]
+    assert all(f"vm-number-{n:02}" in "".join(first_rows) for n in range(80))
+
+
+def test_mixed_signs_are_called_net(pdf_text):
+    dearer = changed(vm(id="2"))
+    dearer.chosen.saving = -100
+    text = pdf_text(run_of(changed(), dearer))
+    assert "NET MONTHLY EXTRA COST" in text and "NET ANNUAL EXTRA COST" in text
+    dearer = changed(vm(id="2"))
+    dearer.chosen.saving = -10
+    assert "NET MONTHLY SAVING" in pdf_text(run_of(changed(), dearer))
+    assert "NET" not in pdf_text(run_of(changed(), changed(vm(id="2"))))
