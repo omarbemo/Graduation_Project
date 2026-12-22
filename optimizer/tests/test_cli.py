@@ -325,6 +325,15 @@ def test_evaluate_with_an_answer_missing(world, capsys, monkeypatch):
     assert "no expected answer for api-vm-03" in message
 
 
+def test_evaluate_with_an_answer_half_written(world, capsys, monkeypatch):
+    folder = copy_examples(world, monkeypatch)
+    expected = json.loads((folder / "expected.json").read_text())
+    del expected["api-vm-03"]["options"]
+    (folder / "expected.json").write_text(json.dumps(expected))
+    message = failed(world, capsys, evaluate_command(world))
+    assert 'api-vm-03 needs "outcome" and "options"' in message
+
+
 def test_evaluate_makes_the_checks_of_run(world, capsys, monkeypatch):
     def down(*args):
         raise requests.ConnectionError("unreachable")

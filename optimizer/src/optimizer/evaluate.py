@@ -36,6 +36,8 @@ def check_names(items: list[ReviewItem], expected: dict) -> None:
     wrong += [f"no resource for {name}" for name in expected if name not in names]
     wrong += [f"two resources named {name}" for name in sorted(set(names))
               if names.count(name) > 1]
+    wrong += [f'{name} needs "outcome" and "options"' for name, answer in expected.items()
+              if not (isinstance(answer, dict) and {"outcome", "options"} <= answer.keys())]
     if wrong:
         raise ValueError(f"the examples do not line up: {', '.join(wrong)}")
 

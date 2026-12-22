@@ -79,6 +79,13 @@ def test_names_that_do_not_line_up(names, said):
                              {"web-vm-01": {"outcome": "keep", "options": None}})
 
 
+@pytest.mark.parametrize("answer", [
+    None, "keep", {}, {"outcome": "keep"}, {"options": None}])
+def test_an_answer_without_an_outcome_or_options(answer):
+    with pytest.raises(ValueError, match='web-vm-01 needs "outcome" and "options"'):
+        evaluate.check_names([vm()], {"web-vm-01": answer})
+
+
 # --- the measurement ---
 
 EXPECTED = {"first": {"outcome": "modify", "options": None},
@@ -142,14 +149,14 @@ def rule(item) -> ReviewResult:
     """"The cheapest option without problems, or keep". Code alone handles short data."""
     if item.load is None:
         return ReviewResult(item=item, outcome="insufficient_data")
-    options = vm_options(item, real_prices)
+    options = vm_options(item, written_prices)
     fitting = [o for o in options if o.action == "modify" and not o.problems]
     chosen = min(fitting, key=lambda o: o.monthly_cost, default=options[0])
     return ReviewResult(item=item, outcome=chosen.action, options=options, chosen=chosen)
 
 
-def real_prices(size, region, windows, currency):
-    """East US list prices of Linux VMs, per hour. The test needs only their order."""
+def written_prices(size, region, windows, currency):
+    """Written in: close to East US Linux list prices. The test needs only their order."""
     per_two_vcpus = {"D": .096, "D_as": .086, "E": .126, "F": .0846}
     name = size.removeprefix("Standard_")
     family = "D_as" if "as_v5" in name else name[0]

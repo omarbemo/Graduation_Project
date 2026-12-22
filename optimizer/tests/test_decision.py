@@ -312,15 +312,22 @@ def test_prompt_shows_the_resource():
               raw={"tags": {"env": "prod"}})
     text = prompt(item, vm_options(item, hourly))
     for part in ("web-vm-01", "eastus", "Standard_D4s_v5", "Linux", "18.0%", "26.0%",
-                 "12.3 Mbps", "Days of data: 7", "User-facing: unknown",
+                 "12.3 Mbps", "Days of data: 7",
+                 "User-facing: unknown, so treat it as user-facing\n",
                  '{"env": "prod"}', "operating system not given"):
         assert part in text
 
 
 @pytest.mark.parametrize("user_facing, word", [(True, "yes"), (False, "no")])
 def test_prompt_says_whether_users_wait_for_it(user_facing, word):
-    assert f"User-facing: {word}" in prompt(vm(user_facing=user_facing, windows=True))
+    assert f"User-facing: {word}\n" in prompt(vm(user_facing=user_facing, windows=True))
     assert "Windows" in prompt(vm(windows=True))
+
+
+def test_prompt_asks_for_quotes_that_say_what_the_text_claims():
+    asked = " ".join(prompt().split())
+    assert ('The quote itself must say what your "text" claims the documents say. If you '
+            "need two rules, give two reasons, each with its own quote.") in asked
 
 
 def test_prompt_shows_the_problems_of_keep():

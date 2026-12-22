@@ -36,6 +36,8 @@ Rules:
   ("text"), the ID of one passage and a quote from that passage.
 - Copy each quote word for word from the passage's text, not from its title or heading.
   A quote is at least twenty characters long, in one piece, with nothing left out.
+- The quote itself must say what your "text" claims the documents say. If you need two
+  rules, give two reasons, each with its own quote.
 - Do not calculate new figures. In "text" and "risks", use only figures you were given.
 - keep can be chosen even when it lists problems, for example when it is the only option.
   Then you must name the overload as a risk.
@@ -63,7 +65,7 @@ def _resource(item: ReviewItem) -> str:
     """Only what helps the choice. No resource IDs and no local paths."""
     load = item.load
     network = load.network_p95_mbps
-    users = {True: "yes", False: "no", None: "unknown"}
+    users = {True: "yes", False: "no", None: "unknown, so treat it as user-facing"}
     lines = [
         f"Name: {_safe(item, item.name)}",
         f"Type: {_safe(item, item.type)}",
