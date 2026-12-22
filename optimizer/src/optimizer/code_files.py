@@ -17,10 +17,6 @@ from optimizer.models import CodeFiles, FileRef, ReviewItem
 log = logging.getLogger(__name__)
 
 NO_REASON = "kept by agent"      # what the locator writes when the model gave no reason
-NOTES = {
-    "inferred": "these files were found by meaning, not by the resource's name",
-    "step_cap": "the model ran out of steps, so this list comes from the name search only",
-}
 
 
 def find_files(item: ReviewItem, change: str, llm: BaseChatModel) -> CodeFiles:
@@ -31,6 +27,10 @@ def find_files(item: ReviewItem, change: str, llm: BaseChatModel) -> CodeFiles:
                              note="no repository was given for this resource")
         if not item.repo_path.is_dir():
             return CodeFiles(status="no_repo", note="the repository path is not a folder")
+        if names_subscription(item, item.name):     # the locator would send it as it is
+            return CodeFiles(status="failed",
+                             note="the files were not searched: the resource name "
+                                  "contains the subscription ID")
         return _code_files(_locate(item, change, llm))
     except Exception as error:
         log.exception("could not search the files of %s", item.name)
@@ -67,7 +67,20 @@ def _code_files(result: LocatorResult) -> CodeFiles:
         return CodeFiles(status="none",
                          note="the name of this resource was found in no file")
     return CodeFiles(status="found", files=[_file_ref(f) for f in result.files],
-                     note=NOTES.get(result.reason, ""))
+                     note=_note(result.files))
+
+
+def _note(files: list[FileCandidate]) -> str:
+    """How far the list can be trusted, judged by what led to each file."""
+    kinds = {e.kind for found in files for e in found.evidence}
+    notes = []
+    if "agent_inferred" in kinds:
+        notes.append("these files were found by meaning, not by the resource's name")
+    if "name_template" in kinds:
+        notes.append("the name is built from a template in these files")
+    if not kinds & {"agent_read", "agent_inferred"}:
+        notes.append("the model did not confirm these files; they match by name or file type")
+    return "; ".join(notes)
 
 
 def _file_ref(found: FileCandidate) -> FileRef:

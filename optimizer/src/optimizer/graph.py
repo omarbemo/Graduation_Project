@@ -15,7 +15,6 @@ from datetime import datetime, timezone
 from functools import partial
 from typing import TypedDict
 
-from ai_service.locator.agent import invoke_guarded
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.graph import END, START, StateGraph
@@ -53,7 +52,7 @@ class State(TypedDict, total=False):
     messages: list[BaseMessage]     # the conversation with the model
     prompt_text: str                # the first request: the only source of figures
     calls: int
-    reply: str | None               # the last answer; None when there was none
+    reply: str                      # the last answer; empty when there was none
     decision: Decision              # set only once it has passed the checks
     outcome: Outcome                # set by whichever step settles it
     problems: list[str]
@@ -134,20 +133,24 @@ def _search_documents(deps: Deps, state: State) -> State:
 
 
 def _decide(deps: Deps, state: State) -> State:
-    """One model call. A call that fails still counts."""
-    messages = list(state["messages"])      # invoke_guarded adds to it when a call fails
-    reply, _ = invoke_guarded(deps.llm, messages, 0, correction=correction([NO_ANSWER]))
-    text = None
-    if reply is not None:
-        text = str(reply.content)
-        messages.append(AIMessage(text))
-    return {"messages": messages, "reply": text, "calls": state["calls"] + 1}
+    """One model call. A call that fails still counts.
+
+    The whole prompt is sent: a cut one could lose the passages that argue against
+    a change. A model that cannot take it gives no answer.
+    """
+    try:
+        reply = str(deps.llm.invoke(state["messages"]).content)
+    except Exception as error:
+        log.warning("model call failed: %s", type(error).__name__)
+        reply = ""
+    return {"reply": reply, "calls": state["calls"] + 1}
 
 
 def _check_answer(state: State) -> State:
     """Accept the answer, ask again, or give up after the last call."""
+    answered = bool(state["reply"].strip())
     decision, problems = None, [NO_ANSWER]
-    if state["reply"] is not None:
+    if answered:
         decision, problems = read_reply(state["reply"])
     if decision:
         problems = check_decision(decision, state["options"], state["passages"],
@@ -156,9 +159,9 @@ def _check_answer(state: State) -> State:
         return {"outcome": decision.action, "decision": decision, "problems": []}
     if state["calls"] >= MAX_CALLS:
         return {"outcome": "needs_review", "problems": problems}
-    if state["reply"] is None:
-        return {}                           # the correction is already there
-    return {"messages": [*state["messages"], HumanMessage(correction(problems))]}
+    bad_answer = [AIMessage(state["reply"])] if answered else []
+    return {"messages": [*state["messages"], *bad_answer,
+                         HumanMessage(correction(problems))]}
 
 
 def _locate_files(deps: Deps, state: State) -> State:

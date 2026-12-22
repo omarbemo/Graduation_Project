@@ -1,4 +1,6 @@
-"""Made-up backend data for tests."""
+"""Made-up backend data and a scripted model for tests."""
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
 from optimizer.models import ReviewItem, VmLoad
 
 VM_ID = ("/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg"
@@ -49,3 +51,18 @@ def vm(cpu=18, memory=26, network=None, **changes) -> ReviewItem:
         **changes,
     }
     return ReviewItem(**fields)
+
+
+FAILS = "<fails>"       # a Scripted reply that raises instead
+
+
+class Scripted(FakeListChatModel):
+    """Gives the replies in turn and remembers what it was sent."""
+    seen: list = []
+
+    def _call(self, messages, *args, **kwargs):
+        self.seen.append(list(messages))
+        reply = super()._call(messages, *args, **kwargs)
+        if reply == FAILS:
+            raise ConnectionError("secret detail")
+        return reply

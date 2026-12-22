@@ -1,10 +1,10 @@
 import json
 import logging
+from dataclasses import replace
 
 import pytest
-from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
-from builders import vm
+from builders import FAILS, Scripted, vm
 from mini_rag.doc_index import Passage
 from optimizer.graph import Deps, build_graph, review_all
 from optimizer.models import CodeFiles, FileRef
@@ -26,21 +26,6 @@ def answer(option_id="resize:Standard_D2s_v5", action="modify", quote=QUOTE):
 GOOD = answer()
 KEEP = answer("keep", "keep")
 BAD = answer(option_id="resize:Standard_X")
-FAILS = "<fails>"
-
-
-class Scripted(FakeListChatModel):
-    """Gives the replies in turn and remembers what it was sent."""
-    seen: list = []
-
-    def _call(self, messages, *args, **kwargs):
-        self.seen.append(list(messages))
-        reply = super()._call(messages, *args, **kwargs)
-        if reply == FAILS:
-            raise ConnectionError("secret detail")
-        return reply
-
-
 def hourly(size, region, windows, currency):
     if region == "nowhere":
         raise RuntimeError("price service down at /home/someone")
@@ -185,3 +170,29 @@ def test_graph_has_the_steps_of_the_diagram():
     nodes = set(build_graph(make()[0]).get_graph().nodes)
     assert {"check_data", "calculate_options", "search_documents", "decide",
             "check_decision", "locate_files", "finish"} <= nodes
+
+
+@pytest.mark.parametrize("status", ["no_repo", "failed"])
+def test_file_trouble_does_not_change_the_decision(status):
+    files = CodeFiles(status=status, note="why there are no files")
+    result, _, asked = review(files=files)
+    assert result.outcome == "modify" and result.files == files and asked
+    assert result.chosen.target == "Standard_D2s_v5" and result.reasons
+
+
+def test_the_locator_limit_does_not_cut_the_decision_prompt(monkeypatch):
+    monkeypatch.setenv("LOCATOR_MAX_PROMPT_TOKENS", "3500")
+    passages = [PASSAGE] + [
+        replace(PASSAGE, id=f"waf-vm#{n}",
+                text=f"Exception {n}. " + "Keep the size. " * 93)
+        for n in range(1, 8)]
+    result, llm, _ = review(None, BAD, GOOD, passages=passages)
+    assert result.outcome == "modify" and len(llm.seen) == 2
+    for call in llm.seen:
+        assert all(p.text in call[1].content for p in passages)
+    assert "Your answer was not accepted" in llm.seen[1][-1].content
+
+
+def test_a_failed_call_logs_only_its_type(caplog):
+    review(None, FAILS, GOOD)
+    assert "ConnectionError" in caplog.text and "secret detail" not in caplog.text

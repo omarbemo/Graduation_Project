@@ -1,25 +1,26 @@
 import copy
+import shutil
+from pathlib import Path
 
 import pytest
 
 import optimizer.code_files as code_files
 from ai_service.locator.models import Evidence, FileCandidate, LocatorResult
-from builders import VM_ID, vm, vm_payload
+from builders import FAILS, VM_ID, Scripted, vm, vm_payload
 from optimizer.code_files import find_files
-from test_graph import Scripted
 
 CHANGE = "resize Standard_D4s_v5 to Standard_D2s_v5"
+TEMPLATED = (Path(__file__).parents[2]
+             / "resource_locator/tests/locator/fixtures/templated_iac")
+MEANING = "found by meaning, not by the resource's name"
+TEMPLATE = "the name is built from a template in these files"
+UNCONFIRMED = "the model did not confirm these files; they match by name or file type"
+NOTHING_KEPT = '{"final": []}'
 TERRAFORM = '''resource "azurerm_linux_virtual_machine" "web" {
   name = "web-vm-01"
   size = "Standard_D4s_v5"
 }
 '''
-
-
-@pytest.fixture(autouse=True)
-def no_local_settings(monkeypatch):
-    monkeypatch.delenv("LOCATOR_RAG", raising=False)
-    monkeypatch.delenv("LOCATOR_MAX_PROMPT_TOKENS", raising=False)
 
 
 def item(repo, **resource):
@@ -49,8 +50,11 @@ def test_no_repo(tmp_path, path, note):
 
 def test_finds_files_in_a_real_folder(repo):
     llm = Scripted(responses=[kept()])
-    found = find_files(item(repo), CHANGE, llm)
+    tags = {f"hidden-link:{VM_ID}": "Resource", "link": VM_ID}
+    found = find_files(item(repo, tags=tags), CHANGE, llm)
     assert (found.status, found.note) == ("found", "")
+    sent = "".join(m.content for call in llm.seen for m in call)
+    assert sent and VM_ID.split("/")[2] not in sent
     [ref] = found.files
     assert (ref.path, ref.line, ref.why) == ("main.tf", 2, "defines the VM")
     assert CHANGE in llm.seen[0][1].content
@@ -68,17 +72,44 @@ def test_name_in_no_file(tmp_path):
     assert "found in no file" in found.note
 
 
-@pytest.mark.parametrize("reason, words", [("inferred", "by meaning"),
-                                           ("step_cap", "ran out of steps")])
-def test_note_explains_how_the_files_were_found(repo, monkeypatch, reason, words):
-    candidate = FileCandidate(path="main.tf", score=1,
-                              evidence=[Evidence(kind="agent_inferred", detail="built here")])
-    result = LocatorResult(resource_id="vm-1", files=[candidate], graph_used=False,
-                           reason=reason)
-    monkeypatch.setattr(code_files, "locate", lambda *args, **kwargs: result)
-    found = find_files(item(repo), CHANGE, Scripted(responses=["x"]))
-    assert found.status == "found" and words in found.note
+def test_note_for_files_found_by_meaning(tmp_path):
+    (tmp_path / "main.tf").write_text('resource "x" "y" {}\n')
+    llm = Scripted(responses=['{"tool": "read_file", "args": {"path": "main.tf"}}',
+                              kept("built here")])
+    found = find_files(item(tmp_path), CHANGE, llm)
+    assert (found.status, found.note) == ("found", f"these files were {MEANING}")
     assert (found.files[0].why, found.files[0].line) == ("built here", None)
+
+
+@pytest.mark.parametrize("reply, note", [
+    ('{"final": [{"path": "infra/main.tf", "reason": "the app"}]}', TEMPLATE),
+    (NOTHING_KEPT, f"{TEMPLATE}; {UNCONFIRMED}"),
+])
+def test_note_for_a_name_built_from_a_template(tmp_path, reply, note):
+    repo = shutil.copytree(TEMPLATED, tmp_path / "repo")
+    reviewed = vm(name="orders-func", repo_path=repo,
+                  raw=vm_payload(name="orders-func")["resources"][0])
+    found = find_files(reviewed, CHANGE, Scripted(responses=[reply]))
+    assert (found.status, found.note) == ("found", note)
+
+
+@pytest.mark.parametrize("reply", [
+    FAILS,                                                  # three times, then given up
+    NOTHING_KEPT,
+    '{"tool": "list_dir", "args": {"path": "."}}',          # until the steps run out
+])
+def test_note_when_the_model_confirmed_nothing(repo, reply):
+    found = find_files(item(repo), CHANGE, Scripted(responses=[reply]))
+    assert (found.status, found.note) == ("found", UNCONFIRMED)
+
+
+def test_a_name_with_the_subscription_is_not_given_to_the_locator(repo):
+    name = f"vm-{VM_ID.split('/')[2]}"
+    llm = Scripted(responses=[kept()])
+    reviewed = vm(name=name, repo_path=repo, raw=vm_payload(name=name)["resources"][0])
+    found = find_files(reviewed, CHANGE, llm)
+    assert found.status == "failed" and "subscription ID" in found.note
+    assert name not in found.note and llm.seen == []
 
 
 def test_the_locator_gets_a_completed_copy(repo, monkeypatch):
