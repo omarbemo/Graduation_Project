@@ -12,12 +12,13 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from pydantic import ValidationError
 
 from mini_rag.doc_index import Passage
-from optimizer.models import Decision, Option, ReviewItem
+from optimizer.models import Decision, Option, Reason, ReviewItem
 
 SHAPE = ('{"final": {"action": "...", "option_id": "...", "reasons": '
          '[{"text": "...", "passage_id": "...", "quote": "..."}], "risks": ["..."]}}')
 MIN_QUOTE = 20          # characters: shorter pieces are found almost anywhere
 MOST_PROBLEMS = 5       # from a badly shaped reply
+DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
 SHOWN = 60              # characters of the model's own words repeated in a problem
 
 TASK = f"""You advise whether one Azure virtual machine should be kept as it is or resized.
@@ -34,7 +35,7 @@ Rules:
 - Give at least one reason, also when you choose keep. Each reason has your explanation
   ("text"), the ID of one passage and a quote from that passage.
 - Copy each quote word for word from the passage's text, not from its title or heading.
-  A quote is at least {MIN_QUOTE} characters long, in one piece, with nothing left out.
+  A quote is at least twenty characters long, in one piece, with nothing left out.
 - Do not calculate new figures. In "text" and "risks", use only figures you were given.
 - keep can be chosen even when it lists problems, for example when it is the only option.
   Then you must name the overload as a risk.
@@ -43,7 +44,7 @@ Rules:
 
 Reply with exactly one JSON object and nothing else, in this shape:
 {SHAPE}
-"risks" may be an empty list."""
+"risks" may be an empty list unless the option you choose lists problems."""
 
 
 # --- the prompt ---
@@ -64,9 +65,9 @@ def _resource(item: ReviewItem) -> str:
     network = load.network_p95_mbps
     users = {True: "yes", False: "no", None: "unknown"}
     lines = [
-        f"Name: {item.name}",
-        f"Type: {item.type}",
-        f"Region: {item.region}",
+        f"Name: {_safe(item, item.name)}",
+        f"Type: {_safe(item, item.type)}",
+        f"Region: {_safe(item, item.region)}",
         f"Size: {item.vm_size}",
         f"Operating system: {'Windows' if item.windows else 'Linux'}",
         f"CPU P95: {load.cpu_p95:.1f}%",
@@ -86,14 +87,23 @@ def _tags(item: ReviewItem) -> str:
     tags = item.raw.get("tags")
     if not isinstance(tags, dict):
         return "none"
+    safe = {name: value for name, value in tags.items()
+            if not _names_subscription(item, f"{name}\n{value}")}
+    # As JSON, so that a tag cannot pass itself off as another part of the prompt.
+    return json.dumps(safe, ensure_ascii=False) if safe else "none"
+
+
+def _safe(item: ReviewItem, value: str) -> str:
+    """On one line, so that it cannot pass itself off as another part of the prompt."""
+    return "hidden" if _names_subscription(item, value) else " ".join(value.split())
+
+
+def _names_subscription(item: ReviewItem, text: str) -> bool:
     hidden = ["/subscriptions/"]
     found = re.search(r"/subscriptions/([^/]+)", item.azure_resource_id, re.IGNORECASE)
     if found:
         hidden.append(found[1].lower())
-    safe = {name: value for name, value in tags.items()
-            if not any(secret in f"{name}\n{value}".lower() for secret in hidden)}
-    # As JSON, so that a tag cannot pass itself off as another part of the prompt.
-    return json.dumps(safe, ensure_ascii=False) if safe else "none"
+    return any(secret in text.lower() for secret in hidden)
 
 
 def _option(option: Option, currency: str) -> str:
@@ -167,33 +177,49 @@ def _option_problems(d: Decision, options: list[Option]) -> list[str]:
         problems.append(f"The action for '{option.id}' must be '{option.action}'.")
     if not option.fits:
         problems.append(f"'{option.id}' does not fit the limits. Choose one that fits.")
+    elif option.problems and not any(risk.strip() for risk in d.risks):
+        problems.append(f"'{option.id}' lists problems, so name the overload as a risk.")
     return problems
 
 
-def _reason_problems(reason, texts: dict[str, str]) -> list[str]:
+def _reason_problems(reason: Reason, texts: dict[str, str]) -> list[str]:
     problems = []
     if not reason.text.strip():
         problems.append("the text is empty.")
-    quote = _clean(reason.quote)
+    quote = plain_quote(reason.quote)
     if len(quote) < MIN_QUOTE:
         problems.append(f"the quote must be at least {MIN_QUOTE} characters.")
     elif reason.passage_id not in texts:
         problems.append(f"there is no passage '{_short(reason.passage_id)}'.")
-    elif quote not in _clean(texts[reason.passage_id]):
+    elif not _is_in(quote, texts[reason.passage_id]):
         problems.append(f"the quote is not in passage '{reason.passage_id}'. "
                         "Copy it word for word.")
     return problems
 
 
-def _clean(text: str) -> str:
+def plain_quote(text: str) -> str:
+    """A quote exactly as it is checked, so that the report can print the same words."""
+    # Models often wrap a quote in quotation marks or end it with dots.
+    return _plain(text).lstrip(" \"'").rstrip(" \"'.\u2026")
+
+
+def _is_in(quote: str, passage: str) -> bool:
+    """Whole words and numbers only: "suitable" is not a quote of "unsuitable"."""
+    pattern = (r"(?<![\w-])(?<!\d[.,])" + re.escape(quote.casefold())
+               + r"(?![\w-])(?![.,]\d)")
+    return re.search(pattern, _plain(passage).casefold()) is not None
+
+
+def _plain(text: str) -> str:
     """The words only, so that formatting never decides whether a quote is real."""
     text = html.unescape(text)
     text = re.sub(r"\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)", r"\1", text)     # links
     text = text.replace("*", "").replace("`", "").replace("|", " ")
     text = text.translate(str.maketrans("\u2018\u2019\u201c\u201d", "''\"\""))
+    text = text.translate(str.maketrans(dict.fromkeys(DASHES, "-")))
     # Whole words of list, heading or table marks. ">" and "<=" stay: they change meaning.
     words = [w for w in text.split() if not re.fullmatch(r":?-+:?|#+", w)]
-    return " ".join(words).casefold()
+    return " ".join(words)
 
 
 def _number_problems(d: Decision, prompt_text: str) -> list[str]:
