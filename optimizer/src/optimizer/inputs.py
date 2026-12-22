@@ -84,7 +84,7 @@ def _read_resource(resource: dict, folder: Path) -> ReviewItem:
     size = size or hardware_size
     size = size if isinstance(size, str) else None
     size = next((known for known in vm_sizes() if _same(known, size)), size)
-    windows, notes = _read_os(properties)
+    windows, own_license, notes = _read_os(properties)
     repo = resource.get("repoPath")
     user_facing = resource.get("userFacing")
 
@@ -92,7 +92,7 @@ def _read_resource(resource: dict, folder: Path) -> ReviewItem:
         id=fields["id"], name=fields["name"], type=fields["type"],
         region=fields["region"], azure_resource_id=fields["azureResourceId"],
         vm_size=size,
-        windows=windows, notes=notes,
+        windows=windows, own_windows_license=own_license, notes=notes,
         user_facing=user_facing if isinstance(user_facing, bool) else None,
         repo_path=folder / repo if isinstance(repo, str) and repo else None,
         unsupported=_why_unsupported(resource, size, hardware_size),
@@ -113,18 +113,18 @@ def _why_unsupported(resource: dict, size, hardware_size) -> str | None:
     return None
 
 
-def _read_os(properties: dict) -> tuple[bool, list[str]]:
-    """Whether to price the VM as Windows, plus any note for the report."""
+def _read_os(properties: dict) -> tuple[bool, bool, list[str]]:
+    """Is it Windows, does it bring its own licence, and any note for the report."""
     disk = _dict(_dict(properties.get("storageProfile")).get("osDisk"))
     os_type = disk.get("osType") or properties.get("osType")
     if not os_type:
-        return False, ["operating system not given, priced as Linux"]
+        return False, False, ["operating system not given, priced as Linux"]
     if not _same(os_type, "Windows"):
-        return False, []
+        return False, False, []
     # Azure Hybrid Benefit: the licence is already owned, so only compute is billed.
     if str(properties.get("licenseType")).lower().startswith("windows_"):
-        return False, ["Windows with its own licence, priced as Linux"]
-    return True, []
+        return True, True, ["Windows with its own licence, priced as Linux"]
+    return True, False, []
 
 
 def _check_duplicates(items: list[ReviewItem]) -> None:

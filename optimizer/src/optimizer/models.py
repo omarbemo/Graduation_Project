@@ -19,6 +19,7 @@ class ReviewItem(BaseModel):
     azure_resource_id: str
     vm_size: str | None = None
     windows: bool = False
+    own_windows_license: bool = False      # such a VM is priced like Linux
     user_facing: bool | None = None        # None: unknown, treated as True
     repo_path: Path | None = None
     monthly_cost: float | None = None      # None: no usable bill

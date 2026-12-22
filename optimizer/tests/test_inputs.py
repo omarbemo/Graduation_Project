@@ -246,13 +246,16 @@ def test_a_missing_os_is_linux_with_a_note(read):
     assert "Linux" in vm.notes[0]
 
 
-@pytest.mark.parametrize("properties, windows", [
-    ({"osType": "Windows"}, True),
-    ({"storageProfile": {"osDisk": {"osType": "windows"}}}, True),
-    ({"osType": "Windows", "licenseType": "Windows_Server"}, False),
-    ({"osType": "Linux"}, False)])
-def test_operating_system(read, properties, windows):
-    assert read(vm_payload(properties=properties)).windows is windows
+@pytest.mark.parametrize("properties, windows, own_license", [
+    ({"osType": "Windows"}, True, False),
+    ({"storageProfile": {"osDisk": {"osType": "windows"}}}, True, False),
+    ({"osType": "Windows", "licenseType": "Windows_Server"}, True, True),
+    ({"osType": "Linux"}, False, False),
+    ({"osType": "Linux", "licenseType": "Windows_Server"}, False, False)])
+def test_operating_system(read, properties, windows, own_license):
+    vm = read(vm_payload(properties=properties))
+    assert (vm.windows, vm.own_windows_license) == (windows, own_license)
+    assert ("Windows with its own licence, priced as Linux" in vm.notes) is own_license
 
 
 @pytest.mark.parametrize("value, expected", [(True, True), (False, False), ("false", None)])
