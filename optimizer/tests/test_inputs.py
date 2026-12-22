@@ -171,19 +171,41 @@ def test_memory_percentage_wins_over_bytes(read):
     assert vm.load.memory_p99 == 26
 
 
-def test_network_rate(read):
-    network = metric("Network Out Total", p95=7_500_000_000)  # one sample per hour
-    vm = read(with_metrics(CPU, MEMORY, network))
+def with_network(read, samples=168, p95=7_500_000_000):
+    return read(with_metrics(CPU, MEMORY, metric("Network Out Total", samples, p95=p95)))
+
+
+@pytest.mark.parametrize("samples", [168, 84])  # gaps must not lower the rate
+def test_network_rate(read, samples):
+    vm = with_network(read, samples)
+    assert round(vm.load.network_p95_mbps, 1) == 16.7
+    assert vm.notes == []
+
+
+def test_network_rate_with_a_5_minute_interval(read):
+    vm = with_network(read, samples=2016, p95=625_000_000)
     assert round(vm.load.network_p95_mbps, 1) == 16.7
 
 
-@pytest.mark.parametrize("statistics", [{"p95": float("nan")}, {"p95": -5},
-                                        {"p95": 100, "sampleCount": 0}])
-def test_unusable_network_figures_are_left_out(read, statistics):
-    network = metric("Network Out Total")
-    network["statistics"].update(statistics)
-    vm = read(with_metrics(CPU, MEMORY, network))
+@pytest.mark.parametrize("samples, p95, why", [
+    (83, 100, "only 83 samples, at least 84 needed"),
+    (0, 100, "only 0 samples"),
+    (None, 100, "no usable figure"),
+    (168, float("nan"), "no usable figure"),
+    (168, -5, "no usable figure"),
+    (168, 1e308, "no usable figure"),
+    (168, 10**308, "no usable figure"),
+    (168 * 60 + 1, 100, "less than a minute apart")])
+def test_an_unusable_network_figure_is_noted(read, samples, p95, why):
+    vm = with_network(read, samples, p95)
     assert vm.load.network_p95_mbps is None and vm.missing == []
+    [note] = vm.notes
+    assert note.startswith("network not checked") and why in note
+
+
+def test_no_network_metric_needs_no_note(read):
+    vm = read(vm_payload())
+    assert vm.load.network_p95_mbps is None and vm.notes == []
 
 
 @pytest.mark.parametrize("cost", [0, None, float("nan")])

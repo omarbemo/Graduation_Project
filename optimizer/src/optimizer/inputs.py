@@ -15,6 +15,8 @@ VM_TYPE = "Microsoft.Compute/virtualMachines"
 MIN_HOURS = 167      # 7 days, allowing for one late sample
 MIN_SAMPLES = 84     # half of the hourly samples in 7 days
 GIB = 2**30
+# How far apart Azure Monitor can take its samples, in seconds.
+INTERVALS = (60, 300, 900, 1800, 3600, 21600, 43200, 86400)
 
 
 def load_request(path: Path) -> list[ReviewItem]:
@@ -206,7 +208,7 @@ def _check_metrics(item: ReviewItem, entries: list[dict]) -> None:
 
     if not item.missing:
         item.load = VmLoad(cpu_p95=cpu, memory_p99=memory,
-                           network_p95_mbps=_network_mbps(found, item.hours_of_data))
+                           network_p95_mbps=_network_mbps(item, found))
 
 
 def _memory_used(found: dict, size: VmSize) -> tuple[float | None, dict]:
@@ -224,11 +226,27 @@ def _memory_used(found: dict, size: VmSize) -> tuple[float | None, dict]:
     return used, statistics
 
 
-def _network_mbps(found: dict, hours: float) -> float | None:
-    """Each sample is the bytes sent during its share of the window."""
-    statistics = found.get("Network Out Total", {})
+def _network_mbps(item: ReviewItem, found: dict) -> float | None:
+    """The busy outbound rate. Network is optional, so a bad figure only leaves a note."""
+    statistics = found.get("Network Out Total")
+    if statistics is None:
+        return None
     sent = _number(statistics.get("p95"))
     samples = _number(statistics.get("sampleCount"))
-    if sent is None or not samples:
-        return None
-    return sent * 8 / 1e6 / (hours * 3600 / samples)
+    why = "no usable figure"
+    if sent is not None and samples is not None:
+        if samples < MIN_SAMPLES:
+            why = f"only {samples:g} samples, at least {MIN_SAMPLES} needed"
+        else:
+            # Rounded down to a real interval: gaps in the data would otherwise give
+            # a longer one, and make the traffic look lower than it was.
+            apart = item.hours_of_data * 3600 / samples
+            seconds = max((i for i in INTERVALS if i <= apart), default=None)
+            if seconds is None:
+                why = "samples are less than a minute apart"
+            else:
+                rate = _number(float(sent) * 8 / 1e6 / seconds)
+                if rate is not None:
+                    return rate
+    item.notes.append(f"network not checked: {why}")
+    return None
