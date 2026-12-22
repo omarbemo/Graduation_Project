@@ -1,0 +1,8 @@
+{
+  "resource_id": "b7560491-2fc8-4ff6-9a43-f991178026c5",
+  "reason": "ok",
+  "graph_used": false,
+  "files": [
+    {"path":"backend/main.py","score":1,"evidence":[{"kind":"agent_read","detail":"Example FastAPI entry point"}]}
+  ]
+}
