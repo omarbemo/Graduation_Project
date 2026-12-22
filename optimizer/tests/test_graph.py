@@ -201,3 +201,23 @@ def test_the_locator_limit_does_not_cut_the_decision_prompt(monkeypatch):
 def test_a_failed_call_logs_only_its_type(caplog):
     review(None, FAILS, GOOD)
     assert "ConnectionError" in caplog.text and "secret detail" not in caplog.text
+
+
+@pytest.mark.parametrize("replies, calls", [((GOOD,), 1), ((BAD, GOOD), 2),
+                                            ((BAD, FAILS, BAD), 3)])
+def test_a_result_says_how_many_calls_the_decision_took(replies, calls):
+    result, _, _ = review(None, *replies)
+    assert result.calls == calls
+
+
+def test_a_review_that_never_asks_the_model_took_no_call():
+    result, _, _ = review(vm(load=None, missing=["no CPU data"]))
+    assert result.calls == 0
+
+
+def test_a_review_that_breaks_keeps_the_count_of_calls():
+    def broken(item, change):
+        raise OSError("disk")
+    deps, _, _ = make(BAD, GOOD)
+    [result] = review_all([vm()], replace(deps, find_files=broken)).results
+    assert result.outcome == "needs_review" and result.calls == 2

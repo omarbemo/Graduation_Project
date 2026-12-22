@@ -108,6 +108,7 @@ def _review(graph: CompiledStateGraph, item: ReviewItem) -> ReviewResult:
         log.exception("review of %s failed", item.name)
         return ReviewResult(
             item=item, outcome="needs_review", options=state.get("options", []),
+            calls=state.get("calls", 0),
             problems=[f"the review stopped with an error ({type(error).__name__})"])
 
 
@@ -176,7 +177,8 @@ def _locate_files(deps: Deps, state: State) -> State:
 def _finish(state: State) -> State:
     result = ReviewResult(
         item=state["item"], outcome=state["outcome"], options=state.get("options", []),
-        files=state.get("files"), problems=state.get("problems", []))
+        files=state.get("files"), problems=state.get("problems", []),
+        calls=state.get("calls", 0))
     decision = state.get("decision")
     if decision:
         passages = {p.id: p for p in state["passages"]}

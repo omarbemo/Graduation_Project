@@ -101,6 +101,7 @@ class ReviewResult(BaseModel):
     risks: list[str] = []
     files: CodeFiles | None = None         # None: not looked for
     problems: list[str] = []               # why there is no decision
+    calls: int = 0                         # model calls to decide; file search not counted
 
 
 class RunResult(BaseModel):

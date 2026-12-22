@@ -8,6 +8,7 @@ import requests
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
 import optimizer.__main__ as cli
+import optimizer.evaluate as evaluate
 from builders import Scripted, vm_payload
 from mini_rag.doc_index import Passage
 from optimizer.calculator import vm_options
@@ -268,6 +269,67 @@ def test_a_file_that_cannot_be_written(world, capsys, name, written):
     assert f"could not write {world.tmp / 'out' / name}: " in shown.err
     assert "directory" in shown.err and "Traceback" not in shown.err
     assert ("results.json was written" in shown.err) == written
+
+
+# --- evaluate ---
+
+def evaluate_command(world, *more) -> int:
+    return cli.main(["evaluate", "--llm", "nvidia", "--out", str(world.tmp / "out"), *more])
+
+
+def copy_examples(world, monkeypatch) -> Path:
+    folder = world.tmp / "examples"
+    shutil.copytree(EXAMPLES, folder)
+    monkeypatch.setattr(evaluate, "EXAMPLES", folder)
+    return folder
+
+
+def test_evaluate_prints_the_count_and_leaves_the_last_run(world, capsys):
+    world.llm = Scripted(responses=[KEEP] * 16)
+    assert evaluate_command(world, "--runs", "2") == 0      # whatever the count
+    shown = capsys.readouterr().out
+    assert "run 1 total: 3 of 7 matched, 8 calls" in shown
+    assert "run 2 total: 3 of 7 matched, 8 calls" in shown
+    results = json.loads((world.tmp / "out" / "results.json").read_text())
+    assert [r["item"]["name"] for r in results["results"]] == NAMES
+    assert [r["calls"] for r in results["results"]] == [1, 1, 3, 1, 1, 0, 1]
+    assert (world.tmp / "out" / "report.pdf").read_bytes().startswith(b"%PDF")
+    assert SUBSCRIPTION not in shown and len(world.index.built) == 1
+
+
+def test_evaluate_runs_once_unless_told_otherwise(world, capsys):
+    assert evaluate_command(world) == 0
+    shown = capsys.readouterr().out
+    assert "run 1 total" in shown and "run 2" not in shown
+
+
+@pytest.mark.parametrize("runs", ["0", "-1", "two"])
+def test_evaluate_needs_at_least_one_run(world, capsys, runs):
+    with pytest.raises(SystemExit) as stopped:
+        evaluate_command(world, "--runs", runs)
+    assert stopped.value.code == 2 and world.llm.seen == []
+    assert "--runs" in capsys.readouterr().err
+
+
+def test_evaluate_without_the_examples(world, capsys, monkeypatch):
+    monkeypatch.setattr(evaluate, "EXAMPLES", world.tmp / "nowhere")
+    assert "checkout" in failed(world, capsys, evaluate_command(world))
+
+
+def test_evaluate_with_an_answer_missing(world, capsys, monkeypatch):
+    folder = copy_examples(world, monkeypatch)
+    expected = json.loads((folder / "expected.json").read_text())
+    del expected["api-vm-03"]
+    (folder / "expected.json").write_text(json.dumps(expected))
+    message = failed(world, capsys, evaluate_command(world))
+    assert "no expected answer for api-vm-03" in message
+
+
+def test_evaluate_makes_the_checks_of_run(world, capsys, monkeypatch):
+    def down(*args):
+        raise requests.ConnectionError("unreachable")
+    monkeypatch.setattr(cli, "vm_hourly", down)
+    assert "prices.azure.com" in failed(world, capsys, evaluate_command(world))
 
 
 # --- the examples ---

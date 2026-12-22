@@ -1,4 +1,5 @@
-"""The command: `docs` prepares the documents, `run` reviews the resources of a file.
+"""The command: `docs` prepares the documents, `run` reviews the resources of a file
+and `evaluate` measures the decisions on the examples.
 
 Every setup problem is found before the first model call. It ends, like a file that
 cannot be written, with exit code 2 and a message that says what is wrong.
@@ -18,6 +19,7 @@ from langchain_core.language_models import BaseChatModel
 from mini_rag.doc_index import DocIndex
 from optimizer.code_files import find_files
 from optimizer.decision import names_subscription
+from optimizer.evaluate import check_names, load_examples, measure
 from optimizer.graph import Deps, review_all
 from optimizer.inputs import load_request
 from optimizer.knowledge import (download, home, load_docs, load_sources, open_index,
@@ -39,8 +41,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "docs":
             _docs()
-        else:
+        elif args.command == "run":
             _run(args)
+        else:
+            _evaluate(args)
     except CommandError as error:
         print(error, file=sys.stderr)
         return 2
@@ -54,11 +58,23 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     commands.add_parser("docs", help="download the guidance pages and build the index")
     run = commands.add_parser("run", help="review the resources of a file")
     run.add_argument("input", type=Path, help="the backend's JSON")
-    run.add_argument("--out", type=Path, required=True,
-                     help="folder for report.pdf and results.json")
-    run.add_argument("--llm", choices=PROVIDERS, required=True)
-    run.add_argument("--model", help="instead of the provider's default model")
+    measured = commands.add_parser(
+        "evaluate", help="review the examples and count the expected decisions")
+    measured.add_argument("--runs", type=_positive, default=1,
+                          help="how many times to review them all")
+    for command in (run, measured):
+        command.add_argument("--out", type=Path, required=True,
+                             help="folder for report.pdf and results.json")
+        command.add_argument("--llm", choices=PROVIDERS, required=True)
+        command.add_argument("--model", help="instead of the provider's default model")
     return parser.parse_args(argv)
+
+
+def _positive(text: str) -> int:
+    number = int(text)          # argparse words the error for text that is no number
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
 
 
 def _pages() -> Path:
@@ -79,18 +95,25 @@ def _docs() -> None:
 
 def _run(args: argparse.Namespace) -> None:
     items = _input(args.input)
-    _output_folder(args.out)
-    llm = _model(args.llm, args.model)
-    index = _index()
-    _check_prices(items)
-
-    run = review_all(items, Deps(llm=llm, hourly=vm_hourly,
-                                 search=partial(search_for, index),
-                                 find_files=partial(find_files, llm=llm)))
+    run = review_all(items, _prepare(args, items))
     # Shown before anything is written, so that no failure loses what the model answered.
     for result in run.results:
         print(_line(result, run.currency))
-    results, report = args.out / "results.json", args.out / "report.pdf"
+    _write_files(run, args.out)
+
+
+def _evaluate(args: argparse.Namespace) -> None:
+    try:
+        path, expected = load_examples()
+        items = _input(path)
+        check_names(items, expected)
+    except ValueError as error:
+        raise CommandError(str(error)) from error
+    _write_files(measure(items, expected, _prepare(args, items), args.runs), args.out)
+
+
+def _write_files(run: RunResult, out: Path) -> None:
+    results, report = out / "results.json", out / "report.pdf"
     _write(write_json, run, results)
     _write(write_pdf, run, report, done=f"; results.json was written to {results}")
     print(f"Written: {report} and {results}")
@@ -105,6 +128,15 @@ def _write(write: Callable[[RunResult, Path], None], run: RunResult, path: Path,
 
 
 # --- the setup ---
+
+def _prepare(args: argparse.Namespace, items: list[ReviewItem]) -> Deps:
+    """Everything a review needs, each checked before the first model call."""
+    _output_folder(args.out)
+    llm = _model(args.llm, args.model)
+    index = _index()
+    _check_prices(items)
+    return Deps(llm=llm, hourly=vm_hourly, search=partial(search_for, index),
+                find_files=partial(find_files, llm=llm))
 
 def _input(path: Path) -> list[ReviewItem]:
     try:
@@ -122,7 +154,7 @@ def _output_folder(out: Path) -> None:
             pass
     except OSError as error:
         raise CommandError(f"cannot write to the --out folder {out}: {error.strerror}; "
-                         "give another one") from error
+                           "give another one") from error
 
 
 def _model(kind: str, model: str | None) -> BaseChatModel:
@@ -132,10 +164,10 @@ def _model(kind: str, model: str | None) -> BaseChatModel:
         raise CommandError(str(error)) from error
     except ImportError as error:
         raise CommandError(f"the package for {kind} is not installed; run with "
-                         f"`uv run --extra {kind} python -m optimizer ...`") from error
+                           f"`uv run --extra {kind} python -m optimizer ...`") from error
     except Exception as error:          # the text of such an error may repeat a key
         raise CommandError(f"could not set up the {kind} model ({type(error).__name__}); "
-                         "check its key, the model name and the network") from error
+                           "check its key, the model name and the network") from error
 
 
 def _index() -> DocIndex:
@@ -150,7 +182,7 @@ def _index() -> DocIndex:
     except Exception as error:
         if "already accessed" in str(error):        # the local Qdrant folder's lock
             raise CommandError("the document index is in use, probably by another run; "
-                             "wait for it to finish") from error
+                               "wait for it to finish") from error
         raise CommandError(
             f"could not open the document index ({type(error).__name__}: {error})\n"
             "The first time, the search models are downloaded, which needs the network."
@@ -168,7 +200,7 @@ def _check_prices(items: list[ReviewItem]) -> None:
                   item.windows and not item.own_windows_license, item.currency)
     except requests.RequestException as error:
         raise CommandError(f"cannot get prices from prices.azure.com ({error}); "
-                         "check the network and run again") from error
+                           "check the network and run again") from error
     except LookupError:
         pass                            # only this size has none; its review says so
 
