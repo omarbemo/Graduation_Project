@@ -175,6 +175,42 @@ def test_divider_at_the_top_is_not_front_matter():
     assert [(c.heading, c.text) for c in chunks] == [("", "---"), ("A", "kept?\n\n---\n\nmore")]
 
 
+@pytest.mark.parametrize(
+    "page, expected",
+    [
+        (
+            "---\n## A\nkept?\n\n---\n\nmore",
+            [("", "---"), ("A", "kept?\n\n---\n\nmore")],
+        ),
+        (
+            "---\nIntro paragraph.\n\n---\n\nmore",
+            [("", "---\nIntro paragraph.\n\n---\n\nmore")],
+        ),
+        ("---\n\ntitle: x\n---\nbody", [("", "body")]),
+    ],
+    ids=["divider-then-heading", "divider-then-text", "blank-line-in-front-matter"],
+)
+def test_front_matter_is_told_from_a_divider_by_its_content(page, expected):
+    assert [(c.heading, c.text) for c in chunk_markdown(page)] == expected
+
+
+@pytest.mark.parametrize(
+    "front",
+    [
+        "title: Resize a VM - Azure | Microsoft Learn\n"
+        "description: Learn how to resize.\n"
+        "canonicalUrl: https://learn.microsoft.com/en-us/azure/resize\n"
+        "updated_at: 2026-11-04T18:03:00.0000000Z\n"
+        "platformId: af2e85ca-a04b-be83-9ab0-d0472eb2e255",
+        "title: x\nms.topic: how-to\nauthors:\n- one\n  - nested\n# a comment\nextra:\n  key: v",
+    ],
+    ids=["real-page", "nested-list"],
+)
+def test_yaml_front_matter_is_dropped(front):
+    chunks = chunk_markdown(f"---\n{front}\n---\n\n# T\nbody")
+    assert [(c.heading, c.text) for c in chunks] == [("", "body")]
+
+
 def test_long_block_is_split_at_sentence_ends():
     sentences = [f"Sentence number {i} is here." for i in range(50)]
     chunks = chunk_markdown(" ".join(sentences), max_chars=120)

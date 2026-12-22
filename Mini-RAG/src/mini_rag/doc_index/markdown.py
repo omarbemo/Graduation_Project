@@ -11,10 +11,7 @@ from typing import Iterator, NamedTuple
 # Raise this when the same page would be cut differently: saved indexes then rebuild.
 SPLITTER_VERSION = 1
 
-# A `---` with a blank line under it is a divider, not the start of front matter.
-_FRONT_MATTER = re.compile(
-    r"\A---[ \t]*\n(?=[ \t]*\S).*?^---[ \t]*$\n?", re.MULTILINE | re.DOTALL
-)
+_YAML_KEY = re.compile(r"[\w.-]+:(?: |$)")
 _HEADING = re.compile(r" {0,3}(#{1,6})(?:\s+|$)(.*)")
 _CLOSING_HASHES = re.compile(r"(?:^|\s+)#+\s*$")
 # A block may open on a list item's line ("1. ```bash"). Backticks later in the line
@@ -59,9 +56,35 @@ def chunk_markdown(text: str, max_chars: int = 1500) -> list[MdChunk]:
     return chunks
 
 
+def _body_start(text: str) -> int:
+    """Where the page begins, after any front matter.
+
+    A page may also open with a `---` divider, so the block up to the next `---`
+    is dropped only when all of it reads as YAML. Lines such as `Note: text` after
+    a leading divider are valid YAML too, and are taken for front matter.
+    """
+    lines = text.split("\n")
+    if lines[0].rstrip() != "---":
+        return 0
+    end = len(lines[0]) + 1
+    has_key = False
+    for line in lines[1:]:
+        end += len(line) + 1
+        if line.rstrip() == "---":
+            return end if has_key else 0
+        if _YAML_KEY.match(line):
+            has_key = True
+        elif not (
+            not line.strip()
+            or line.startswith((" ", "\t", "- "))
+            or (has_key and line.startswith("#"))
+        ):
+            return 0
+    return 0
+
+
 def _lines(text: str) -> Iterator[_Line]:
-    front = _FRONT_MATTER.match(text)
-    start = front.end() if front else 0
+    start = _body_start(text)
     for line in text[start:].split("\n"):
         yield _Line(start, line)
         start += len(line) + 1
