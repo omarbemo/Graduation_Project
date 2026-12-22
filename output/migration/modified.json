@@ -1,0 +1,40 @@
+{
+  "resources": [
+    {
+      "id": "b7560491-2fc8-4ff6-9a43-f991178026c5",
+      "azureResourceId": "/subscriptions/12345678-1234-1234-1234-123456789012/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/web-vm-01",
+      "name": "web-vm-01",
+      "type": "Microsoft.Compute/virtualMachines",
+      "kind": null,
+      "category": "virtual_machine",
+      "region": "eastus",
+      "resourceGroup": "prod-rg",
+      "sku": null,
+      "vmSize": "Standard_D4s_v5",
+      "provisioningState": "Succeeded",
+      "tags": {
+        "env": "production"
+      },
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "Standard_D4s_v5"
+        }
+      },
+      "deletedAt": null,
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-07T10:00:00.000Z",
+      "desiredPowerState": "deallocated"
+    },
+    {
+      "name": "web-vm-01-func",
+      "type": "Microsoft.Web/sites",
+      "kind": "functionapp,linux",
+      "region": "eastus",
+      "resourceGroup": "prod-rg",
+      "plan": "FlexConsumption",
+      "runtime": "python",
+      "instanceMemoryMB": 2048,
+      "replacesResourceId": "b7560491-2fc8-4ff6-9a43-f991178026c5"
+    }
+  ]
+}

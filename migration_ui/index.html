@@ -1,0 +1,19 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CloudSage | Application settings</title>
+<style>
+body{background:#edf4f6;color:#142f44;font:16px/1.5 system-ui;margin:5vh auto;width:min(92%,700px)}
+main{background:white;padding:5%;border-radius:16px}small{color:#076b65;font-weight:700;letter-spacing:2px}
+h1,h2{margin:.35em 0}section{display:flex;flex-wrap:wrap;align-items:end;gap:14px;padding:12px 0;border-bottom:1px solid #d9e6e6}
+label{flex:1;min-width:175px;font-size:14px}input,button{font:inherit;border:1px solid #b5caca;border-radius:6px;padding:10px}
+input[readonly]{color:#35516a;background:#f1f6f7;border:0;font:14px monospace}label input{box-sizing:border-box;display:block;width:100%}
+button{margin:16px 10px 0 0;cursor:pointer;background:#076b65;color:white}button[type=button]{color:#076b65;background:white}
+</style>
+<main><small>CLOUDSAGE / MIGRATION PREVIEW</small><h1>Application settings</h1>
+<p>Use sample values only. This preview checks the fields locally and does not save them.</p>
+<div id="settings"></div></main>
+<script type="module">
+import {mountConfiguration} from './configuration.mjs';
+const response = await fetch('./required_configuration.json');
+mountConfiguration(document.querySelector('#settings'), await response.json());
+</script></html>

@@ -64,7 +64,7 @@ def estimate_functions_from_metrics_tool(
         avg_duration_seconds: float = 1.0, idle_cpu_percent: float = 5.0,
         instance_memory_mb: int = 2048, instance_vcpus: float = 1.0,
         currency: str = "USD", refresh_prices: bool = True,
-        resource_id: str | None = None, hours_per_month: float = 730) -> dict:
+        resource_id: str | None = None, hours_per_month: float = 730, example_rates: bool = False) -> dict:
     """Estimate a low-high monthly Flex Consumption cost for a VM's workload from
     its CPU history. A rough screening estimate, not a measured invocation count."""
     if min(vm_vcpus, instance_vcpus, instance_memory_mb, avg_duration_seconds, hours_per_month) <= 0:
@@ -82,8 +82,13 @@ def estimate_functions_from_metrics_tool(
 
     if refresh_prices:
         base.query_prices.cache_clear()
-    gb_price = base.function_unit_price(region, "flex", "Execution Time", currency)
-    exec_price = base.function_unit_price(region, "flex", "Total Executions", currency)
+    if example_rates:
+        if (region, currency) != ("eastus", "USD"):
+            raise ValueError("Example rates only cover East US USD")
+        gb_price, exec_price = 0.000026, 0.0000004
+    else:
+        gb_price = base.function_unit_price(region, "flex", "Execution Time", currency)
+        exec_price = base.function_unit_price(region, "flex", "Total Executions", currency)
     free_execs, free_gbs = base.GRANTS["flex"]
     duration = max(avg_duration_seconds, 1.0)
 

@@ -103,3 +103,32 @@ if __name__ == "__main__":
         parser.add_argument("--"+key, type=Path, default=EXAMPLE / (filename+".json"))
     parser.add_argument("--output", type=Path, default=ROOT/"report.pdf")
     report(**vars(parser.parse_args()))
+
+
+def migration_report(details, output):
+    from reportlab.lib.styles import getSampleStyleSheet
+    styles = getSampleStyleSheet()
+    item = details["changes"][0]
+    est = item["estimate"]
+    def text(s, style="BodyText"):
+        return Paragraph(escape(str(s)), styles[style])
+    def price(n):
+        return f"${n:,.2f}" if n>=0 else f"-${-n:,.2f}"
+    rows = [["CPU scenario","Functions / month","Savings / month","Savings / year"]]
+    for label,k in [("Average above idle","low_usage"),("Sustained peak","high_usage")]:
+        v = est[k]
+        rows.append([label,price(v["functions_cost"]),price(v["saving"]),price(v["saving"]*12)])
+    table = Table(rows, colWidths=[130,122,112,104],rowHeights=30)
+    table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor(NAVY)),
+         ("TEXTCOLOR",(0,0),(-1,0),colors.white),("BACKGROUND",(0,1),(-1,-1),colors.HexColor("#EAF4F3")),
+         ("VALIGN",(0,0),(-1,-1),"MIDDLE"),("ALIGN",(1,1),(-1,-1),"RIGHT")]))
+    story=[text("CloudSage   /   Migration review","Heading2"),text("FastAPI on Azure Functions","Title"),
+           text(f'{item["name"]} to {item["target"]}   |   Flex Consumption   |   USD',"Heading3"),
+           text(item["reason"]),text("Cost scenarios","Heading2"),
+           text(f'Current VM compute bill of {price(item["currentMonthlyCost"])} per month. CPU averaged {est["avg_cpu"]:g}% and peaked at {est["peak_cpu"]:g}% over {est["hours_of_data"]:g} hours.'),
+           Spacer(1,14),table,Spacer(1,10),text("Negative savings indicate a cost increase. "+est["note"]),
+           text(details["pricing"]+". "+details["assumptions"]),text("Before changing traffic","Heading2"),
+           text("Review the generated files and required settings. Test the complete approved application in isolation. Verify function keys, database access, API responses and performance. Compare measured costs with the current bill before approving a switch. Keep the VM available for rollback.")]
+    for ref in item.get("references",[]):
+        story.extend([text("Retrieved guidance","Heading2"),text(ref["source"]),text(ref["text"])])
+    SimpleDocTemplate(str(output),pagesize=A4,leftMargin=55,rightMargin=55,topMargin=42,bottomMargin=45).build(story)
