@@ -1,0 +1,39 @@
+[project]
+name = "resource-optimizer"
+version = "0.1.0"
+description = "Right-sizing advice for Azure resources"
+requires-python = ">=3.11"
+dependencies = [
+    "langgraph>=1,<2",
+    "langchain-core",
+    "pydantic>=2.14",
+    "requests",
+    "reportlab",
+    "ai-service-locator",
+    "mini-rag",
+]
+
+[project.optional-dependencies]
+nvidia = ["langchain-nvidia-ai-endpoints"]
+groq = ["langchain-groq"]
+ollama = ["langchain-ollama"]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pymupdf",
+]
+
+[tool.uv.sources]
+ai-service-locator = { path = "../resource_locator", editable = true }
+mini-rag = { path = "../Mini-RAG", editable = true }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[build-system]
+requires = ["uv_build>=0.12.5,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "optimizer"
