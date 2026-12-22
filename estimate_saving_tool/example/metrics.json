@@ -1,0 +1,57 @@
+{
+  "metrics": [
+    {
+      "resourceId": "b7560491-2fc8-4ff6-9a43-f991178026c5",
+      "azureResourceId": "/subscriptions/12345678-1234-1234-1234-123456789012/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/web-vm-01",
+      "window": {
+        "from": "2026-12-07T07:00:00.000Z",
+        "to": "2026-12-07T10:00:00.000Z"
+      },
+      "metrics": [
+        {
+          "namespace": "Microsoft.Compute/virtualMachines",
+          "name": "Percentage CPU",
+          "aggregation": "Average",
+          "unit": "Percent",
+          "available": true,
+          "statistics": {
+            "sampleCount": 3,
+            "avg": 20,
+            "min": 10,
+            "max": 30,
+            "p95": 30
+          },
+          "peakWindow": {
+            "timestamp": "2026-12-07T09:00:00.000Z",
+            "value": 30
+          },
+          "series": [
+            {
+              "dimensions": "",
+              "statistics": {
+                "sampleCount": 3,
+                "avg": 20,
+                "min": 10,
+                "max": 30,
+                "p95": 30
+              },
+              "peakWindow": {
+                "timestamp": "2026-12-07T09:00:00.000Z",
+                "value": 30
+              }
+            }
+          ]
+        }
+      ],
+      "availableMetrics": [
+        {
+          "namespace": "Microsoft.Compute/virtualMachines",
+          "name": "Percentage CPU",
+          "aggregation": "Average",
+          "unit": "Percent"
+        }
+      ],
+      "metricsCollectedAt": "2026-12-07T10:00:00.000Z"
+    }
+  ]
+}
