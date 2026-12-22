@@ -29,6 +29,11 @@ passages = [
     passage("waf-vm#2",
             "Don\u2019t resize a machine that\u2019s \u201cidle by design\u201d. Keep CPU "
             "&lt;= 1,024 units for the   standby\nrole."),
+    passage("waf-vm#5",
+            "Keep the size when *any* of these apply:\n\n"
+            "- The machine is a passive standby\n"
+            "* Load is > 80 percent at month end; review it\n\n"
+            "| Signal | Action |\n|:---|---:|\n| Burst traffic | Keep the size |"),
 ]
 
 
@@ -120,10 +125,58 @@ def test_given_figures_and_names_are_accepted(text):
     ("It saves 841 a year.", "841"),
     ("It saves $1,681.92.", "1,681.92"),
     ("The load is 3.5.Then it grows.", "3.5"),
+    ("The new size is 3x cheaper.", "3"),
+    ("It has a 500GB disk.", "500"),
+    ("It is idle for 23h a day.", "23"),
+    ("It holds 1,500GiB.", "1,500"),
+    ("The limits are 40,99 percent.", "99"),
 ])
 def test_invented_figures_are_caught(text, number):
     [problem] = check(decision(text=text))
     assert f"number {number} " in problem
+
+
+@pytest.mark.parametrize("text", [
+    "The 95th percentile is low.",
+    "The 1st, 2nd, 3rd and 99TH samples agree.",
+    "It drops to 2vCPUs with 8GiB, saving 70.08USD.",
+])
+def test_ordinals_and_given_figures_with_units_are_accepted(text):
+    assert check(decision(text=text)) == []
+
+
+@pytest.mark.parametrize("given, said, accepted", [
+    ("The disk is 500GB.", "It has 500 GB.", True),
+    ("Look at the 95th percentile.", "It saves 95%.", False),
+])
+def test_the_prompt_is_read_the_same_way(given, said, accepted):
+    problems = check_decision(decision(text=said), options, passages, given)
+    assert (problems == []) is accepted
+
+
+@pytest.mark.parametrize("quote", [
+    "Keep the size when any of these apply:",
+    "The machine is a passive standby Load is > 80 percent at month end",
+    "- The machine is a passive standby\n- Load is > 80 percent at month end",
+    "Signal Action Burst traffic Keep the size",
+    "| Burst traffic | Keep the size |",
+    "Burst traffic | *Keep* the size",
+])
+def test_quote_may_drop_italics_list_marks_and_table_pipes(quote):
+    assert check(decision(passage_id="waf-vm#5", quote=quote)) == []
+
+
+@pytest.mark.parametrize("quote", [
+    "The machine is an active standby Load is > 80 percent",            # word changed
+    "The machine is not a passive standby Load is > 80 percent",        # word added
+    "The machine is a standby Load is > 80 percent",                    # word left out
+    "The machine is a passive standby Load is > 90 percent",            # digit changed
+    "The machine is a passive standby Load is 80 percent",              # sign left out
+    "Load is > 80 percent at month end, review it",                     # punctuation
+])
+def test_quote_must_keep_every_word(quote):
+    [problem] = check(decision(passage_id="waf-vm#5", quote=quote))
+    assert "not in passage" in problem
 
 
 # --- reading the reply ---

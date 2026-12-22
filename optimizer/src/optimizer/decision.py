@@ -189,9 +189,11 @@ def _clean(text: str) -> str:
     """The words only, so that formatting never decides whether a quote is real."""
     text = html.unescape(text)
     text = re.sub(r"\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)", r"\1", text)     # links
-    text = text.replace("**", "").replace("`", "")
+    text = text.replace("*", "").replace("`", "").replace("|", " ")
     text = text.translate(str.maketrans("\u2018\u2019\u201c\u201d", "''\"\""))
-    return " ".join(text.split()).casefold()
+    # Whole words of list, heading or table marks. ">" and "<=" stay: they change meaning.
+    words = [w for w in text.split() if not re.fullmatch(r":?-+:?|#+", w)]
+    return " ".join(words).casefold()
 
 
 def _number_problems(d: Decision, prompt_text: str) -> list[str]:
@@ -204,17 +206,18 @@ def _number_problems(d: Decision, prompt_text: str) -> list[str]:
 
 
 def _numbers(text: str) -> list[tuple[float, str]]:
-    """Each number as (value, as written). Signs are ignored.
+    """Each number as (value, as written). Signs and units are ignored.
 
-    Digits that touch a letter, `_` or `#` belong to a name: P95, Standard_D2s_v5.
+    A word that starts with a letter, `_` or `#` is a name (P95, Standard_D2s_v5),
+    and an ordinal such as "95th" is one too. Any other leading digits are a figure,
+    so that "3x" and "500GB" are checked.
     """
     found = []
-    # A word, carried on over a dot or comma only when a digit follows.
-    for word in re.findall(r"[\w#]+(?:[.,](?=\d)[\w#]+)*", text):
-        if re.search(r"[^\d.,]", word):
-            continue
-        for written in re.findall(r"\d{1,3}(?:,\d{3})+(?!\d)(?:\.\d+)?|\d+(?:\.\d+)?", word):
-            found.append((float(written.replace(",", "")), written))
+    # A dot joins two parts of a word before a digit, a comma only before thousands.
+    for word in re.findall(r"[\w#]+(?:(?:\.(?=\d)|,(?=\d{3}(?!\d)))[\w#]+)*", text):
+        number = re.match(r"\d+(?:,\d{3})*(?:\.\d+)?", word)
+        if number and not re.fullmatch(r"[\d,]+(?:st|nd|rd|th)", word, re.IGNORECASE):
+            found.append((float(number[0].replace(",", "")), number[0]))
     return found
 
 
