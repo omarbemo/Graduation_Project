@@ -58,7 +58,7 @@ check_data ─► calculate_options ─► search_documents ─► decide ⇄ ch
 - The expensive case is the headline figure. **Choice:** a move can only be chosen when even the expensive case does not cost more than today.
 - The free monthly amounts are subtracted, and the report says they are shared by the whole subscription.
 
-**Code scan (no model, before the decision).** It reads files and never runs them.
+**Code scan (no model, before the decision).** It reads files and never runs them. A move needs the code: without `repoPath`, a VM gets no Functions options, and a Function app's VM options cannot be chosen.
 - *Finding the app:* `appPath` if given; otherwise the only FastAPI app in the repository. None or several: the move cannot be chosen, and the report asks for `appPath`. The locator is not used here, because a repository rarely contains the name of its VM.
 - *Blockers,* each with file and line: background threads, processes and schedulers; WebSockets; start and stop hooks; SQLite and files written to disk; a database on `localhost`; login or session data kept in a module variable that requests change; an existing Functions configuration; a layout whose imports do not work from the folder that becomes the Function app.
 - *Warnings:* large machine-learning packages, `BackgroundTasks`, settings names that cannot be read.
@@ -66,21 +66,22 @@ check_data ─► calculate_options ─► search_documents ─► decide ⇄ ch
 
 **Code check (the model, after it chose the move).** The model reads the app's files and lists further blockers, such as requests that can take over 230 seconds. Each needs a file and a line copied from it; code checks that the line is there. A blocker, or a failed check, removes the move and the model decides again, once.
 
-**Result.** For a confirmed move: `moves/<name>/` with `code_changes/`, `required_configuration.json`, `execution_plan.json` and a ZIP of these. The original code is not changed. The entry layout `app/main.py` with `requirements.txt` in the main folder is supported, and comments in `requirements.txt` are kept.
+**Result.** For a confirmed move: `moves/<name>/` with `code_changes/`, `required_configuration.json`, `execution_plan.json` and a ZIP of these. The original code is not changed. `moves/` must not exist yet in the output folder (`--out`). A second run into the same folder stops before the first model call, so files of two runs never mix. The entry layout `app/main.py` with `requirements.txt` in the main folder is supported, and comments in `requirements.txt` are kept.
 
 **Access.** `functionsAuth`: `function` (the default: each caller needs a key) or `anonymous` (the app checks its users itself). The report says which one was used and what it means for today's users.
 
 ## C. Function apps
 
-- Type `Microsoft.Web/sites` with `functionapp` in `kind`. Plans: Flex Consumption and classic Consumption. Others are reported as not supported.
-- Required over 7 days: the execution count and execution units metrics of the plan, each with `avg`, `p95` and `sampleCount`. Flex also needs `properties.instanceMemoryMB`.
-- Options: keep; for Flex, 512, 2,048 and 4,096 MB; the three cheapest VM sizes that carry the busy load within the limits.
-- **Smaller memory** also means less CPU, so runs can take longer: the cost is a range. It can only be chosen when the memory in use is known and stays inside the limits.
-- **To a VM:** the busy load is converted with Microsoft's Flex figures (2,048 MB = 1 core). The scan blocks the move when the app uses triggers other than HTTP. The report says that the code must be changed by hand.
+- Type `Microsoft.Web/sites` with `functionapp` in `kind`. Plan: Flex Consumption only. Others are reported as not supported.
+- The classic Consumption plan is not supported either, and the report says why. It bills by observed memory, so its CPU use cannot be worked out. Microsoft calls it legacy and retires it on Linux on 30 September 2028.
+- Required over 7 days: the execution count and execution units metrics of the plan, each with `avg`, `p95` and `sampleCount`. The app also needs `properties.instanceMemoryMB`.
+- Options: keep; 512, 2,048 and 4,096 MB; the three cheapest VM sizes that carry the busy load within the limits.
+- **Smaller memory** also means less CPU, so a run can take up to as much longer as it has less CPU. The cost is a range: in the expensive case, smaller memory saves nothing. It is offered when the cheap case saves something, and the report shows the range. It can only be chosen when the memory in use is known and stays inside the limits.
+- **To a VM:** the busy load is converted with Microsoft's Flex figures (2,048 MB = 1 core). Without the code (`repoPath`), a VM cannot be chosen. The scan blocks the move when the app uses triggers other than HTTP. The report says that the code must be changed by hand.
 
 ## Documents
 
-Added pages: Well-Architected guide for Functions, Functions scale and hosting, Flex Consumption plan, consumption costs, Functions best practices, choosing a compute service. Each page is tagged for the kinds of review it serves. A VM review searches the VM pages, and the move pages only when a move can be chosen, so today's VM decisions keep today's passages.
+Added pages: Well-Architected guide for Functions, Functions scale and hosting, Flex Consumption plan, consumption costs, Functions best practices, choosing a compute service. Each page is tagged for the kinds of review it serves. A Function app is reviewed only on Flex Consumption, so no page is there to review the classic Consumption plan. A VM review searches the VM pages, and the move pages only when a move can be chosen, so today's VM decisions keep today's passages.
 
 ## Report
 
