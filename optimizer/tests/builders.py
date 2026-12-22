@@ -40,14 +40,16 @@ def vm_payload(**changes) -> dict:
             "costs": [{"azureResourceId": VM_ID, "monthlyCost": 140.16, "currency": "USD"}]}
 
 
-def vm(cpu=18, memory=26, network=None, **changes) -> ReviewItem:
+def vm(cpu=18, memory=26, network=None, cpu_avg=None, cpu_max=None,
+       **changes) -> ReviewItem:
     """A checked Linux D4s_v5, ready to review. `changes` overwrite item fields."""
     fields = {
         "id": "vm-1", "name": "web-vm-01", "type": "Microsoft.Compute/virtualMachines",
         "region": "eastus", "azure_resource_id": VM_ID, "vm_size": "Standard_D4s_v5",
         "monthly_cost": 140.16, "currency": "USD", "hours_of_data": 168,
         "user_facing": None,
-        "load": VmLoad(cpu_p95=cpu, memory_p99=memory, network_p95_mbps=network),
+        "load": VmLoad(cpu_p95=cpu, memory_p99=memory, network_p95_mbps=network,
+                       cpu_avg=cpu_avg, cpu_max=cpu_max),
         **changes,
     }
     return ReviewItem(**fields)

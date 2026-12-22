@@ -167,6 +167,24 @@ def test_run_totals():
     assert run.created_at.tzinfo is not None
 
 
+def test_a_shutdown_is_a_change_without_a_file_search():
+    result, _, asked = review(vm(cpu=0.4, cpu_max=0.5, network=1),
+                              answer("shutdown", "shutdown"))
+    assert result.outcome == "shutdown" and result.chosen.target == "turned off"
+    assert asked == []
+
+
+def test_run_total_counts_a_shutdown():
+    deps, _, _ = make(answer("shutdown", "shutdown"))
+    run = review_all([vm(cpu=0.4, cpu_max=0.5, network=1)], deps)
+    assert run.monthly_saving == 140.16
+
+
+def test_a_bug_in_the_options_is_not_reported_as_a_missing_price():
+    result, _, _ = review(vm(vm_size="Standard_Unknown"))       # KeyError: a LookupError
+    assert result.problems == ["the review stopped with an error (KeyError)"]
+
+
 def test_empty_run():
     run = review_all([], make()[0])
     assert (run.results, run.currency, run.monthly_saving) == ([], "USD", 0)

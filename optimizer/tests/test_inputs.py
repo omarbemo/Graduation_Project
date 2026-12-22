@@ -367,6 +367,32 @@ def test_values_of_the_wrong_kind_do_not_crash(read):
     assert read(with_metrics({"name": ["x"]}, CPU, MEMORY)).missing == []
 
 
+@pytest.mark.parametrize("region", [" ", "\t\n"])
+def test_a_region_of_white_space_is_a_missing_field(write, region):
+    with pytest.raises(ValueError, match="web-vm-01: missing field 'region'"):
+        load_request(write(vm_payload(region=region)))
+
+
+def test_reads_the_average_and_the_highest_cpu(read):
+    cpu = metric("Percentage CPU", avg=4, p95=18, max=30)
+    load = read(with_metrics(cpu, MEMORY)).load
+    assert (load.cpu_avg, load.cpu_max) == (4, 30)
+
+
+@pytest.mark.parametrize("statistics", [
+    dict(avg=20, max=10),           # the average above the maximum
+    dict(avg=4, max=101),
+    dict(avg=-1, max=30),
+    dict(avg=4, max=17),            # P95 above the maximum
+    dict(avg=4),
+    dict(max=30),
+])
+def test_average_and_highest_cpu_that_cannot_be_trusted_are_left_out(read, statistics):
+    vm = read(with_metrics(metric("Percentage CPU", p95=18, **statistics), MEMORY))
+    assert (vm.load.cpu_avg, vm.load.cpu_max) == (None, None)
+    assert vm.missing == [] and vm.load.cpu_p95 == 18
+
+
 @pytest.mark.parametrize("region", ["East US", "EastUS", "EASTUS", " east\tus "])
 def test_the_region_is_read_as_the_price_service_writes_it(read, region):
     assert read(vm_payload(region=region)).region == "eastus"

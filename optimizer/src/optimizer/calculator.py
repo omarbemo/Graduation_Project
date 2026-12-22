@@ -18,6 +18,15 @@ LABELS = {"cpu": "CPU", "memory": "memory", "network": "network"}
 SHRINK_OR_SAME = (0.25, 0.5, 1)
 SAME_OR_GROW = (1, 2)
 MOST_RESIZES = 6
+# A VM counts as unused below all three: the busy CPU and the busiest CPU in cores,
+# and the network as a share of what its size can send.
+UNUSED_P95_CORES = 3          # CPU percent times vCPUs: 3 is 0.03 of one core busy
+UNUSED_MAX_CORES = 2
+UNUSED_NETWORK = 0.02
+
+
+class NoPrice(LookupError):
+    """No price for the current size: nothing can be compared with it."""
 
 
 def under_pressure(load: VmLoad) -> bool:
@@ -25,14 +34,24 @@ def under_pressure(load: VmLoad) -> bool:
     return any(round(value, 1) > PRESSURE for value in (load.cpu_p95, load.memory_p99))
 
 
+def is_unused(item: ReviewItem) -> bool:
+    """Whether nothing seems to use this VM. A figure that is not known says it may be."""
+    load, size = item.load, vm_sizes()[item.vm_size]
+    if load.cpu_max is None or load.network_p95_mbps is None:
+        return False
+    return (load.cpu_p95 * size.vcpus < UNUSED_P95_CORES
+            and load.cpu_max * size.vcpus <= UNUSED_MAX_CORES
+            and load.network_p95_mbps < size.network_mbps * UNUSED_NETWORK)
+
+
 def vm_options(item: ReviewItem, hourly: HourlyPrice) -> list[Option]:
-    """`keep` first, then the resizes worth considering: those that fit, cheapest first."""
+    """`keep` first, then the resizes that fit, cheapest first, then turning it off."""
     sizes = vm_sizes()
     current = sizes[item.vm_size]
     current_price = _price(item, current, hourly)
     if current_price is None:
         # Without it no cost or saving can be worked out at all.
-        raise LookupError(f"no price for {current.name} in {item.region}")
+        raise NoPrice(f"no price for {current.name} in {item.region}")
 
     keep = _keep(item, current, current_price)
     pressed = under_pressure(item.load)
@@ -54,7 +73,8 @@ def vm_options(item: ReviewItem, hourly: HourlyPrice) -> list[Option]:
             resizes.append(option)
 
     resizes.sort(key=lambda o: (not o.fits, o.monthly_cost, o.target))
-    return [keep, *resizes[:MOST_RESIZES]]
+    off = [_shutdown(item, keep)] if is_unused(item) else []
+    return [keep, *resizes[:MOST_RESIZES], *off]
 
 
 def _price(item: ReviewItem, size: VmSize, hourly: HourlyPrice) -> float | None:
@@ -133,6 +153,15 @@ def _resize(item: ReviewItem, current: VmSize, target: VmSize,
         monthly_cost=cost, saving=round(keep.monthly_cost - cost, 2),
         expected=expected, limits=limits, fits=not problems,
         problems=problems, assumptions=assumptions)
+
+
+def _shutdown(item: ReviewItem, keep: Option) -> Option:
+    return Option(
+        id="shutdown", action="shutdown", target="turned off", vcpus=0, memory_gib=0,
+        monthly_cost=0, saving=keep.monthly_cost, expected={}, limits={}, fits=True,
+        assumptions=[*_cost_assumptions(item),
+                     "the disks and IP addresses still cost money until they are deleted",
+                     "the VM must be stopped and deallocated, not only stopped from inside"])
 
 
 def _cost_assumptions(item: ReviewItem) -> list[str]:

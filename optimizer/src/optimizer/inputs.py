@@ -75,6 +75,9 @@ def _read_resource(resource: dict, folder: Path) -> ReviewItem:
     fields = {}
     for field in ("id", "name", "type", "region", "azureResourceId"):
         value = resource.get(field)
+        if field == "region" and isinstance(value, str):
+            # "East US" is written "eastus" by the price service, which knows no other form.
+            value = "".join(value.split()).lower()
         if not isinstance(value, str) or not value:
             who = resource.get("name") or resource.get("id") or "without a name"
             raise ValueError(f"resource {who}: missing field '{field}'")
@@ -92,8 +95,7 @@ def _read_resource(resource: dict, folder: Path) -> ReviewItem:
 
     return ReviewItem(
         id=fields["id"], name=fields["name"], type=fields["type"],
-        # "East US" is written "eastus" by the price service, which knows no other form.
-        region="".join(fields["region"].split()).lower(),
+        region=fields["region"],
         azure_resource_id=fields["azureResourceId"],
         vm_size=size,
         windows=windows, own_windows_license=own_license, notes=notes,
@@ -226,8 +228,18 @@ def _check_metrics(item: ReviewItem, entries: list[dict]) -> None:
                 f"only {samples:g} {label} samples, at least {MIN_SAMPLES} needed")
 
     if not item.missing:
-        item.load = VmLoad(cpu_p95=cpu, memory_p99=memory,
+        average, highest = _cpu_range(cpu_statistics, cpu)
+        item.load = VmLoad(cpu_p95=cpu, memory_p99=memory, cpu_avg=average, cpu_max=highest,
                            network_p95_mbps=_network_mbps(item, found))
+
+
+def _cpu_range(statistics: dict, p95: float) -> tuple[float | None, float | None]:
+    """The average and the highest CPU: both, or neither when they cannot be true."""
+    highest = _number(statistics.get("max"), 100)
+    if highest is None or p95 > highest:
+        return None, None
+    average = _number(statistics.get("avg"), highest)
+    return (None, None) if average is None else (average, highest)
 
 
 def _memory_used(found: dict, size: VmSize) -> tuple[float | None, dict]:

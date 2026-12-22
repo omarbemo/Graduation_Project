@@ -10,6 +10,8 @@ class VmLoad(BaseModel):
     cpu_p95: float
     memory_p99: float                      # percent used
     network_p95_mbps: float | None = None
+    cpu_avg: float | None = None           # percent; with cpu_max, or neither is given
+    cpu_max: float | None = None
 
 
 class ReviewItem(BaseModel):
@@ -36,18 +38,21 @@ class ReviewItem(BaseModel):
     raw: dict = {}
 
 
-Action = Literal["keep", "modify", "migrate"]
+Action = Literal["keep", "modify", "migrate", "shutdown"]
+CHANGES = ("modify", "migrate", "shutdown")    # the outcomes that change something
 
 
 class Option(BaseModel):
     """One thing that could be done with a resource, with figures worked out by code."""
-    id: str                                # "keep" or "resize:<size>"
+    id: str                                # "keep", "shutdown" or "resize:<size>"
     action: Action
-    target: str                            # VM size
-    vcpus: int
-    memory_gib: int
+    target: str                            # VM size, or "turned off"
+    # int first, so that whole figures print as "4 vCPUs" and not "4.0 vCPUs".
+    vcpus: int | float
+    memory_gib: int | float
     monthly_cost: float
     saving: float                          # negative when it costs more
+    best_saving: float | None = None       # the cheap case, only when the cost is a range
     expected: dict[str, float]             # percent: cpu, memory, network (if known)
     limits: dict[str, float]               # same keys
     fits: bool
@@ -69,7 +74,8 @@ class Decision(BaseModel):
     risks: list[str] = []
 
 
-Outcome = Literal["keep", "modify", "migrate", "insufficient_data", "needs_review"]
+Outcome = Literal["keep", "modify", "migrate", "shutdown", "insufficient_data",
+                  "needs_review"]
 
 
 class FileRef(BaseModel):
@@ -110,4 +116,4 @@ class RunResult(BaseModel):
     created_at: datetime
     currency: str
     results: list[ReviewResult]
-    monthly_saving: float                  # sum over outcome "modify" and "migrate"
+    monthly_saving: float                  # sum over the outcomes in CHANGES

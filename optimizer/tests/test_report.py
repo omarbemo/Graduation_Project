@@ -44,7 +44,7 @@ def kept(item=None, **fields):
 
 
 def run_of(*results, **fields):
-    saving = sum(r.chosen.saving for r in results if r.outcome in ("modify", "migrate"))
+    saving = sum(r.chosen.saving for r in results if r.outcome in ("modify", "migrate", "shutdown"))
     return RunResult(**{
         "created_at": datetime(2026, 12, 22, tzinfo=timezone.utc), "currency": "USD",
         "results": list(results), "monthly_saving": round(saving, 2), **fields})
@@ -373,3 +373,14 @@ def test_the_subscription_in_a_name_or_id_is_not_printed(pdf_text):
 def test_the_days_the_data_covers_are_printed(pdf_text):
     item = vm(first_day=date(2026, 12, 7), last_day=date(2026, 12, 14))
     assert "7 days of data, 2026-12-07 to 2026-12-14" in pdf_text(run_of(changed(item)))
+
+
+def test_a_shutdown_is_counted_as_a_change_and_says_nothing_of_disks(pdf_text):
+    item = vm(cpu=0.4, cpu_max=0.5, network=1)
+    options = vm_options(item, hourly)
+    off = ReviewResult(item=item, outcome="shutdown", options=options, chosen=options[-1],
+                       reasons=[reason()])
+    text = pdf_text(run_of(off))
+    for part in ("TURN OFF", "1 change", "Saves $140.16 a month"):
+        assert part in text
+    assert "The disks:" not in text

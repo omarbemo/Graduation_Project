@@ -6,7 +6,7 @@
     decide ◄─┐
     check_decision ─ invalid, calls left ─┘
          ├─ modify ─► locate_files ──────────────────► finish
-         └─ keep, or still invalid ──────────────────► finish
+         └─ anything else, or still invalid ─────────► finish
 """
 import logging
 from collections.abc import Callable
@@ -21,11 +21,11 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from mini_rag.doc_index import Passage
-from optimizer.calculator import HourlyPrice, vm_options
+from optimizer.calculator import HourlyPrice, NoPrice, vm_options
 from optimizer.decision import (check_decision, correction, plain_quote, printable,
                                 read_reply, start_messages)
-from optimizer.models import (CitedReason, CodeFiles, Decision, Option, Outcome, Reason,
-                              ReviewItem, ReviewResult, RunResult)
+from optimizer.models import (CHANGES, CitedReason, CodeFiles, Decision, Option, Outcome,
+                              Reason, ReviewItem, ReviewResult, RunResult)
 
 log = logging.getLogger(__name__)
 
@@ -91,7 +91,7 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
 def review_all(items: list[ReviewItem], deps: Deps) -> RunResult:
     graph = build_graph(deps)
     results = [_review(graph, item) for item in items]
-    saving = sum(r.chosen.saving for r in results if r.outcome in ("modify", "migrate"))
+    saving = sum(r.chosen.saving for r in results if r.outcome in CHANGES)
     return RunResult(
         created_at=datetime.now(timezone.utc),
         currency=items[0].currency if items else "USD",
@@ -131,7 +131,7 @@ def _check_data(state: State) -> State:
 def _calculate_options(deps: Deps, state: State) -> State:
     try:
         return {"options": vm_options(state["item"], deps.hourly)}
-    except LookupError as error:            # no price for the current size; says which
+    except NoPrice as error:                # says which size
         return {"outcome": "needs_review", "problems": [str(error)]}
 
 

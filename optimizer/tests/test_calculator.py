@@ -1,7 +1,7 @@
 import pytest
 
 from builders import vm
-from optimizer.calculator import under_pressure, vm_options
+from optimizer.calculator import NoPrice, is_unused, under_pressure, vm_options
 from optimizer.models import VmLoad
 
 PRICES = {
@@ -179,7 +179,7 @@ def test_unpriced_current_size_raises(price):
     prices = {**PRICES, "Standard_D4s_v5": price}
     if price is None:
         del prices["Standard_D4s_v5"]
-    with pytest.raises(LookupError):
+    with pytest.raises(NoPrice):
         vm_options(vm(), price_list(prices))
 
 
@@ -191,3 +191,38 @@ def test_equal_costs_are_ordered_by_name_and_only_six_are_kept():
     prices["Standard_D16s_v5"] = .8
     options = vm_options(vm(cpu=5, memory=5, vm_size="Standard_D16s_v5"), price_list(prices))
     assert targets(options)[1:] == sorted(set(prices) - {"Standard_D16s_v5"})[:6]
+
+
+def test_an_unused_vm_can_be_turned_off():
+    options = vm_options(vm(cpu=0.4, cpu_max=0.5, network=1), hourly)
+    off = options[-1]
+    assert (off.id, off.action, off.monthly_cost, off.saving) == ("shutdown", "shutdown", 0, 140.16)
+    assert (off.target, off.vcpus, off.memory_gib) == ("turned off", 0, 0)
+    assert off.fits and off.expected == {} and off.limits == {}
+    assert off.best_saving is None
+    assert any("disks and IP addresses still cost money" in a for a in off.assumptions)
+    assert any("stopped and deallocated" in a for a in off.assumptions)
+
+
+def test_turning_off_saves_the_list_price_when_there_is_no_bill():
+    off = vm_options(vm(cpu=0.4, cpu_max=0.5, network=1, monthly_cost=None), hourly)[-1]
+    assert off.saving == 140.16 and NO_BILL in off.assumptions
+
+
+@pytest.mark.parametrize("load", [
+    dict(cpu=0.75, cpu_max=0.5, network=1),     # 3% over four cores is not below 3%
+    dict(cpu=0.4, cpu_max=0.51, network=1),     # one busier moment
+    dict(cpu=0.4, cpu_max=0.5, network=250),    # 2% of 12,500 Mbps
+    dict(cpu=0.4, cpu_max=0.5, network=None),   # could be sending all day
+    dict(cpu=0.4, cpu_max=None, network=1),
+])
+def test_a_vm_that_may_be_used_is_not_turned_off(load):
+    item = vm(**load)
+    assert not is_unused(item)
+    assert "shutdown" not in [o.id for o in vm_options(item, hourly)]
+
+
+def test_whole_cores_stay_whole_numbers():
+    """The prompt prints them: "4 vCPUs", not "4.0 vCPUs"."""
+    keep = vm_options(vm(), hourly)[0]
+    assert (str(keep.vcpus), str(keep.memory_gib)) == ("4", "16")

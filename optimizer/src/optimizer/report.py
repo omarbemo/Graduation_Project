@@ -18,7 +18,7 @@ from reportlab.platypus import (CondPageBreak, KeepTogether, Paragraph, SimpleDo
 from optimizer.calculator import LABELS, STRICT
 from optimizer.decision import printable
 from optimizer.inputs import VM_TYPE
-from optimizer.models import Option, ReviewResult, RunResult
+from optimizer.models import CHANGES, Option, ReviewResult, RunResult
 
 NAVY, GREEN, GREY = "#122F45", "#007564", "#466177"
 PALE_GREEN, PALE_BLUE, PALE_TEXT = "#EAF4F3", "#F0F5F8", "#C1E9E3"
@@ -27,8 +27,7 @@ WIDTH = 502                         # A4 less the margins, in points
 MOST_FILES = 10
 NAME_CUT = 40                       # characters of a name in the overview
 NETWORK_NOTE = "network not checked"        # how `inputs` starts that note
-CHANGES = ("modify", "migrate")
-OUTCOMES = {"modify": "MODIFY", "migrate": "MIGRATE", "keep": "KEEP",
+OUTCOMES = {"modify": "MODIFY", "migrate": "MIGRATE", "shutdown": "TURN OFF", "keep": "KEEP",
             "insufficient_data": "NOT ENOUGH DATA", "needs_review": "NEEDS A PERSON"}
 DIMENSIONS = {"cpu": "CPU", "memory": "Memory", "network": "Network"}
 GAP = Spacer(1, 10)
@@ -341,7 +340,7 @@ def _not_checked(result: ReviewResult) -> list:
         lines.append(f"{network[0].upper()}{network[1:]}.")
     elif item.load and item.load.network_p95_mbps is None:
         lines.append("Network: no data.")
-    if result.chosen and result.outcome in CHANGES:
+    if result.outcome == "modify":
         smaller = result.chosen.vcpus < _keep_of(result).vcpus
         lines.append(f"The disks: {'a smaller' if smaller else 'another'} size "
                      f"{'allows' if smaller else 'may allow'} fewer data disks and less "
