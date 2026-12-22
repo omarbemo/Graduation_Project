@@ -88,17 +88,18 @@ def _tags(item: ReviewItem) -> str:
     if not isinstance(tags, dict):
         return "none"
     safe = {name: value for name, value in tags.items()
-            if not _names_subscription(item, f"{name}\n{value}")}
+            if not names_subscription(item, f"{name}\n{value}")}
     # As JSON, so that a tag cannot pass itself off as another part of the prompt.
     return json.dumps(safe, ensure_ascii=False) if safe else "none"
 
 
 def _safe(item: ReviewItem, value: str) -> str:
     """On one line, so that it cannot pass itself off as another part of the prompt."""
-    return "hidden" if _names_subscription(item, value) else " ".join(value.split())
+    return "hidden" if names_subscription(item, value) else " ".join(value.split())
 
 
-def _names_subscription(item: ReviewItem, text: str) -> bool:
+def names_subscription(item: ReviewItem, text: str) -> bool:
+    """Whether the text would give away the subscription ID."""
     hidden = ["/subscriptions/"]
     found = re.search(r"/subscriptions/([^/]+)", item.azure_resource_id, re.IGNORECASE)
     if found:

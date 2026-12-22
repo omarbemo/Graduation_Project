@@ -1,4 +1,5 @@
 """Data types shared by the workflow steps."""
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -64,3 +65,46 @@ class Decision(BaseModel):
     option_id: str
     reasons: list[Reason]
     risks: list[str] = []
+
+
+Outcome = Literal["keep", "modify", "migrate", "insufficient_data", "needs_review"]
+
+
+class FileRef(BaseModel):
+    path: str                              # relative to the repository
+    line: int | None
+    why: str
+
+
+class CodeFiles(BaseModel):
+    """The code related to a resource, or why there is none to show."""
+    status: Literal["found", "none", "no_repo", "failed"]
+    files: list[FileRef] = []
+    note: str = ""
+
+
+class CitedReason(BaseModel):
+    """A reason whose quote was checked, with where the quote comes from."""
+    text: str
+    quote: str
+    title: str
+    url: str
+    updated: str
+
+
+class ReviewResult(BaseModel):
+    item: ReviewItem
+    outcome: Outcome
+    options: list[Option] = []
+    chosen: Option | None = None
+    reasons: list[CitedReason] = []
+    risks: list[str] = []
+    files: CodeFiles | None = None         # None: not looked for
+    problems: list[str] = []               # why there is no decision
+
+
+class RunResult(BaseModel):
+    created_at: datetime
+    currency: str
+    results: list[ReviewResult]
+    monthly_saving: float                  # sum over outcome "modify" and "migrate"
