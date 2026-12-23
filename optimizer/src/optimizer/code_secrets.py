@@ -56,7 +56,8 @@ def _parse(text: str) -> ast.Module:
 
 def _names(tree: ast.Module) -> set[str]:
     """Every word that the code uses as a name. As a text it gives nothing away."""
-    return {word for node in ast.walk(tree) for field in ("id", "attr", "arg", "name", "asname")
+    fields = ("id", "attr", "arg", "name", "asname", "module")
+    return {word for node in ast.walk(tree) for field in fields
             if isinstance(name := getattr(node, field, None), str) for word in name.split(".")}
 
 

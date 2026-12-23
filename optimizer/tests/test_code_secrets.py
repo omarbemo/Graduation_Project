@@ -95,6 +95,8 @@ def test_a_short_value_is_hidden_only_at_its_place():
 def test_a_word_that_the_code_uses_as_a_name_stays():
     code = "PASSWORD_FIELD = 'password'\ndef f(password):\n    return {'password': password}\n"
     assert hidden(code) == code.replace("= 'password'", '= "[hidden]"')
+    code = "from shop.client_secrets import x\nSECRETS = ['client_secrets']\n"
+    assert hidden(code).startswith("from shop.client_secrets import x\n")
 
 
 def test_a_value_with_other_signs_is_hidden_as_it_is_written():
