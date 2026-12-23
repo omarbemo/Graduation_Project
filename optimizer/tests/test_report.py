@@ -391,3 +391,54 @@ def test_a_shutdown_is_counted_as_a_change_and_says_nothing_of_disks(pdf_text):
     for part in ("TURN OFF", "1 change", "Saves $140.16 a month"):
         assert part in text
     assert "The disks:" not in text
+
+
+TAGGED = {"tags": {"note": "load test on this size until end of March", "env": "prod"}}
+SHOWN = "note = load test on this size until end of March, env = prod"
+WARNED = "Tags of this resource (check that none speaks against this change): "
+
+
+def test_a_change_shows_the_tags_and_says_to_check_them(pdf_text):
+    text = pdf_text(run_of(changed(vm(raw=TAGGED))))
+    assert f"MODIFY {WARNED}{SHOWN}" in text
+
+
+@pytest.mark.parametrize("result", [kept, undecided], ids=["keep", "needs a person"])
+def test_without_a_change_the_tags_are_only_listed(result, pdf_text):
+    item = vm(cpu=95, raw=TAGGED)
+    text = pdf_text(run_of(result(item)))
+    assert f"above the 80% limit. Tags of this resource: {SHOWN}" in text
+    assert "speaks against" not in text
+
+
+@pytest.mark.parametrize("raw", [{}, {"tags": None}, {"tags": {}}, {"tags": ["env"]},
+                                 {"tags": "env"}])
+def test_without_tags_there_is_no_line(raw, pdf_text):
+    assert "Tags of this resource" not in pdf_text(run_of(changed(vm(raw=raw))))
+
+
+def test_a_tag_that_names_the_subscription_is_not_printed(pdf_text):
+    own = "11111111-2222-3333-4444-555555555555"
+    tags = {"link": f"/subscriptions/{VM_ID.split('/')[2]}/resourceGroups/a", "owner": own,
+            own: "name only", "env": "prod"}
+    item = vm(azure_resource_id=VM_ID.replace(VM_ID.split("/")[2], own), raw={"tags": tags})
+    text = pdf_text(run_of(changed(item)))
+    assert f"{WARNED}env = prod" in text
+    assert own not in text and "/subscriptions/" not in text
+    assert "link =" not in text and "owner =" not in text
+
+
+def test_markup_in_a_tag_stays_text(pdf_text):
+    item = vm(raw={"tags": {"<b>": "<i>a & b\nc"}})
+    assert "<b> = <i>a & b c" in pdf_text(run_of(changed(item)))
+
+
+def test_tag_values_that_are_not_text(pdf_text):
+    item = vm(raw={"tags": {"owner": None, "cost-centre": 42}})
+    assert "owner = null, cost-centre = 42" in pdf_text(run_of(changed(item)))
+
+
+def test_no_tag_is_cut_off(pdf_text):
+    item = vm(raw={"tags": {f"tag-{n}": "x" * 100 for n in range(50)} | {"last": "seen"}})
+    text = pdf_text(run_of(changed(item)))
+    assert "tag-49 = " in text and "last = seen" in text

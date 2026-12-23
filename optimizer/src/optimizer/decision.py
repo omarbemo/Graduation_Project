@@ -235,13 +235,17 @@ def _about(item: ReviewItem, options: list[Option]) -> list[str]:
             f"Notes: {'; '.join(item.notes) or 'none'}"]
 
 
-def _tags(item: ReviewItem) -> str:
-    """Azure puts resource IDs into some tags; those must not reach the model."""
+def safe_tags(item: ReviewItem) -> dict:
+    """Azure puts resource IDs into some tags; those must not reach the model or the report."""
     tags = item.raw.get("tags")
     if not isinstance(tags, dict):
-        return "none"
-    safe = {name: value for name, value in tags.items()
+        return {}
+    return {name: value for name, value in tags.items()
             if not names_subscription(item, f"{name}\n{value}")}
+
+
+def _tags(item: ReviewItem) -> str:
+    safe = safe_tags(item)
     # As JSON, so that a tag cannot pass itself off as another part of the prompt.
     return json.dumps(safe, ensure_ascii=False) if safe else "none"
 

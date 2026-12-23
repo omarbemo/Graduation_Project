@@ -17,7 +17,7 @@ from reportlab.platypus import (CondPageBreak, KeepTogether, Paragraph, SimpleDo
 
 from optimizer.calculator import AS_BUSY, LABELS, STRICT, under_pressure
 from optimizer.code_scan import FAILED
-from optimizer.decision import printable
+from optimizer.decision import printable, safe_tags
 from optimizer.inputs import VM_TYPE
 from optimizer.models import CHANGES, Option, ReviewResult, RunResult
 from optimizer.report_move import change_blocks, told_elsewhere
@@ -240,7 +240,7 @@ def _resource(result: ReviewResult, currency: str) -> list:
         _p(printable(item, item.name), 18, bold=True, keepWithNext=True),
         _p("    /    ".join(a for a in about if a), 9, GREY, keepWithNext=True),
         _p(_outcome(result), 14, colour, True, spaceBefore=6, keepWithNext=True),
-        *_warning(result)]
+        *_warning(result), *_tag_line(result)]
     if result.chosen:
         story += [*_costs(result, currency), *_load(result), *_why(result), *_change(result),
                   *_others(result, currency), *_files(result)]
@@ -266,6 +266,19 @@ def _warning(result: ReviewResult) -> list:
     what = "Function app" if result.item.kind == "function_app" else "VM"
     return [_p(f"This does not mean all is well. The {what} is over a limit today: "
                f"{'; '.join(keep.problems)}.", 11, RED, True, spaceAfter=4)]
+
+
+def _tag_line(result: ReviewResult) -> list:
+    """A tag can speak against a change, so a person has to see it."""
+    tags = safe_tags(result.item)
+    if not tags:
+        return []
+    listed = ", ".join(
+        f"{name} = {value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}"
+        for name, value in tags.items())
+    check = (" (check that none speaks against this change)"
+             if result.outcome in CHANGES else "")
+    return [_p(f"Tags of this resource{check}: {listed}", spaceAfter=3)]
 
 
 def _costs(result: ReviewResult, currency: str) -> list:
