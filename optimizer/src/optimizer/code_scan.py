@@ -4,37 +4,32 @@ No model is asked and nothing is run. The rules are one-sided on purpose: a wron
 blocker only hides a move, a missed one breaks somebody's app.
 """
 import ast
-import json
+import builtins
 import logging
 import posixpath
 import re
 import sys
 from collections import deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from keyword import iskeyword
 from pathlib import Path
 
-from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
-from optimizer.code_reader import (Code, Repo, Source, absolute, assignments, is_app_code,
-                                   is_star, join, own_nodes, plain_text)
-from optimizer.code_rules import SQLITE_CODE, Place, Places, check_code
+from optimizer.code_reader import (LINK, SECRET, UNREADABLE, WRONG_PATH, Code, Place, Places,
+                                   Repo, Scopes, Source, absolute, assignments, called, is_star,
+                                   join, own_nodes)
+from optimizer.code_requirements import check_requirements, package_names, read_requirements
+from optimizer.code_rules import FASTAPI, SQLITE_CODE, check_code
 from optimizer.code_settings import read_settings
+from optimizer.code_triggers import find_triggers
 from optimizer.models import AppScan, Finding
 
 log = logging.getLogger(__name__)
 
 # What the code does and why it matters, for a reader who may not program.
 FAILED = "the code could not be checked because of a fault in the scan"
-UNREADABLE = ("could not be checked: it is too large, damaged, or written for a newer Python than "
-              "this check knows")
-DAMAGED = "could not be checked: it is too large or damaged"
-LINK = "is a link to another place, so it could not be checked"
-SECRET = 'was not opened because its name contains "secret", so it could not be checked'
-WRONG_PATH = ("appPath must name a Python file or a folder inside the repository, and not a link, "
-              "a hidden folder or installed packages")
 NO_APP = ("no FastAPI app was found; set appPath to the file with a line such as "
           "app = FastAPI()")
 NO_REQUIREMENTS = ("requirements.txt is missing: it must be in the folder of the app or in one "
@@ -46,20 +41,7 @@ OUTSIDE = ("adds to the app, but {} does not import it, so this part would be mi
            "move")
 EXISTING = "is part of an Azure Functions configuration, which the move would replace"
 RESERVED = "has the name {}, which Azure Functions needs for itself"
-NO_FASTAPI = "fastapi is missing from the list of packages, so the app would not start"
-OTHER_LIST = "leads to another list of packages, which could not be checked"
-PIP_OPTION = "has an option for the installation, which the move cannot carry over"
-HASHES = "allows only packages with a given hash, so the one for Azure Functions would be refused"
-WEB_ADDRESS = "installs a package from a web address, which may not work on Azure Functions"
-BAD_LINE = "cannot be read as the name of a package"
-LARGE_PACKAGE = "{} is a large package, which makes the app slow to start and may not fit"
-NO_FUNCTIONS = "no functions were found in the code"
-TRIGGER = "is started by a {} trigger, which a VM does not have"
-
 SHOWN = 5                   # apps listed when there are several
-FASTAPI = {"fastapi.FastAPI", "fastapi.applications.FastAPI"}
-LARGE = ("torch", "tensorflow", "transformers", "sentence-transformers", "onnxruntime",
-         "opencv-python")
 # Packages that are imported under another name than their own.
 IMPORTED_AS = {"jwt": "pyjwt", "yaml": "pyyaml", "jose": "python-jose", "magic": "python-magic",
                "dotenv": "python-dotenv", "multipart": "python-multipart", "git": "gitpython",
@@ -68,8 +50,9 @@ IMPORTED_AS = {"jwt": "pyjwt", "yaml": "pyyaml", "jose": "python-jose", "magic":
 ADDS = {"get", "post", "put", "patch", "delete", "options", "head", "trace", "api_route", "route",
         "add_api_route", "add_route", "include_router", "mount", "middleware", "add_middleware",
         "exception_handler", "add_exception_handler", "websocket", "on_event"}
-ADDING = re.compile(rb"\.(" + "|".join(sorted(ADDS)).encode() + rb")\s*\(")
-COMMENT = re.compile(r"(^|\s+)#.*$")
+# What gets the app only to run or test it.
+ONLY_RUN = ("uvicorn.", "hypercorn.", "gunicorn.", "granian.", "mangum.", "httpx.",
+            "fastapi.testclient.", "starlette.testclient.")
 ABSENT = {"ImportError", "ModuleNotFoundError", "Exception", "BaseException"}
 
 
@@ -85,7 +68,7 @@ def scan_app(repo: Path, app_path: str | None = None) -> AppScan:
 def scan_triggers(repo: Path, app_path: str | None = None) -> list[Finding]:
     """What keeps a Function app from moving to a VM. Never raises."""
     try:
-        return _findings(_triggers(Repo(repo), app_path))
+        return _findings(find_triggers(Repo(repo), app_path))
     except Exception as error:
         return [_fault(error)]
 
@@ -113,11 +96,13 @@ def _scan_app(repo: Repo, app_path: str | None) -> AppScan:
     code = Code([Source(path, module, repo.tree(path))
                  for path, module in sorted(layout.files.items())])
     settings = read_settings(code)
+    code.forget(settings.defaults)
     problems += _reserved_names(repo, layout, entry)
     problems += _added_outside(repo, layout, entry, app_object, code)
-    checks = [(problems, settings.warnings),
-              _unopened(repo, layout), _requirements(repo, layout.requirements)[1],
-              check_code(code, settings.defaults)]
+    checks = [(problems, settings.warnings), _unopened(repo, layout),
+              check_code(code, settings.defaults, f"{layout.module}.{app_object}")]
+    if layout.requirements:
+        checks.append(check_requirements(repo, layout.requirements))
     return AppScan(entry=entry, root=layout.root, module=layout.module, app_object=app_object,
                    files=sorted(layout.files),
                    blockers=_findings(place for blockers, _ in checks for place in blockers),
@@ -128,28 +113,13 @@ def _scan_app(repo: Repo, app_path: str | None) -> AppScan:
 
 # Finding the app
 
-def _inside(repo: Repo, app_path: str | None) -> str | None:
-    """`appPath` as the walk names it, or None. It is only compared, never opened, so it
-    cannot lead out of the repository."""
-    path = posixpath.normpath(app_path or ".")
-    path = "" if path == "." else path
-    known = not path or path in repo.python or path in repo.folders
-    return path if known and path not in repo.links else None
-
-
-def _under(place: str, paths: Iterable[str]) -> list[str]:
-    """The paths that are `place` or inside it, without tests and built copies."""
-    return sorted(p for p in paths if is_app_code(p)
-                  and (not place or p == place or p.startswith(f"{place}/")))
-
-
 def _find_app(repo: Repo, app_path: str | None) -> tuple[str | None, str, list[Place]]:
     """The file and the name of the app; without one, the reasons."""
-    place = _inside(repo, app_path)
+    place = repo.inside(app_path)
     if place is None:
         return None, "", [("", None, WRONG_PATH)]
     apps, broken = [], []
-    for path in _under(place, repo.python):
+    for path in repo.under(place, repo.python):
         text = repo.read(path)
         if text is not None and b"FastAPI" not in text:
             continue
@@ -190,7 +160,7 @@ def _apps_in(path: str, tree: ast.Module) -> list[str]:
         if makes_app(value):
             names.setdefault(id(value), target.id)           # a = b = FastAPI() is one app
     mounted = {getattr(given, "id", None) for node in ast.walk(tree)     # part of another app
-               if isinstance(node, ast.Call) and _called(node) == "mount"
+               if isinstance(node, ast.Call) and called(node) == "mount"
                for given in [*node.args, *(k.value for k in node.keywords)]}
     return [name for name in dict.fromkeys(names.values()) if name not in mounted]
 
@@ -244,9 +214,9 @@ def _layout(repo: Repo, entry: str, root: str, requirements: str | None) -> _Lay
     bad = next((p for p in parts if not p.isidentifier() or iskeyword(p)), None)
     if bad:
         layout.problem = (entry, None, BAD_NAME.format(bad))
-    packages = _requirements(repo, requirements)[0]
+    packages = package_names(read_requirements(repo, requirements) or "") if requirements else {}
     # Importing app.main also runs app/__init__.py.
-    todo = deque([*_resolve(repo, root, layout.module)[0].items(), (entry, layout.module)])
+    todo = deque([*repo.resolve(root, layout.module)[0].items(), (entry, layout.module)])
     seen = set()
     while todo:
         path, module = todo.popleft()
@@ -261,7 +231,7 @@ def _layout(repo: Repo, entry: str, root: str, requirements: str | None) -> _Lay
         for wanted in _imports(tree, Source(path, module, tree).package):
             files, works = {}, wanted.name is not None
             if works and (wanted.relative or _is_local(repo, root, wanted.name, packages)):
-                files, works = _resolve(repo, root, wanted.name)
+                files, works = repo.resolve(root, wanted.name)
             todo.extend(files.items())
             if wanted.needed and not works and not layout.problem:
                 layout.problem = (path, wanted.line, NOT_FOUND.format(wanted.shown))
@@ -314,28 +284,11 @@ def _is_local(repo: Repo, root: str, name: str, packages: Iterable[str]) -> bool
         return True
     # A folder without __init__.py, or code in another place, does not hide a library.
     package = IMPORTED_AS.get(top, canonicalize_name(top))
-    if top in sys.stdlib_module_names or package in packages or any(
-            name.startswith(f"{package}-") for name in packages):    # weaviate-client
+    if top in sys.stdlib_module_names or package in packages:
         return False
-    return base in repo.packages or top in repo.modules
-
-
-def _resolve(repo: Repo, root: str, name: str) -> tuple[dict[str, str], bool]:
-    """The files that Python runs for an import, with their module names, and whether
-    all of it is there."""
-    files, base, parts = {}, root, name.split(".")
-    for count, part in enumerate(parts, 1):
-        base, module = join(base, part), ".".join(parts[:count])
-        if base in repo.links:
-            return {**files, base: module}, True
-        if f"{base}/__init__.py" in repo.python:
-            files[f"{base}/__init__.py"] = module
-        elif f"{base}.py" in repo.python:
-            files[f"{base}.py"] = module
-            return files, count == len(parts)
-        elif base not in repo.packages:
-            return files, False
-    return files, True
+    # `import weaviate` comes from weaviate-client, but not when a folder here has the name.
+    similar = any(name.startswith(f"{package}-") for name in packages)
+    return base in repo.packages or top in repo.modules and not similar
 
 
 # What would break: around the code
@@ -370,158 +323,73 @@ def _reserved_names(repo: Repo, layout: _Layout, entry: str) -> list[Place]:
 def _added_outside(repo: Repo, layout: _Layout, entry: str, app_object: str,
                    code: Code) -> list[Place]:
     """Files that import the app and add to it, although the app does not import them:
-    they are what runs today, and the scan did not follow them."""
+    they are what runs today, and the scan did not follow them. They can be anywhere."""
+    app = f"{layout.module}.{app_object}"
+    # The files that have the app, with the name they give it.
+    known = {(entry, app_object)} | {
+        (source.path, name) for source in code.sources
+        for name, origin in source.names.items() if code.follow(origin) == app}
     word = re.compile(rb"\b" + app_object.encode() + rb"\b")
-    others = []
-    for path in _under(layout.root, repo.python):
-        text = None if path in layout.files else repo.read(path)
-        if text and word.search(text) and ADDING.search(text) and repo.tree(path):
-            others.append(Source(path, ".".join(_module(layout.root, path)), repo.tree(path)))
-    if not others:
-        return []
-    code, app = Code([*code.sources, *others]), f"{layout.module}.{app_object}"
-    places = {}
-    for source in others:
-        lines = [node.lineno for node, scopes in code.visit(source)
-                 if isinstance(node, ast.Attribute) and node.attr in ADDS
-                 and code.origin(node.value, scopes) == app]
+    others, broken = {}, {}
+    for path in repo.under("", repo.python):
+        text = None if path in layout.files or _is_test(path) else repo.read(path)
+        if text and word.search(text) and b"import" in text:
+            if repo.tree(path):
+                source = Source(path, ".".join(_module("", path)), repo.tree(path))
+                others[path] = Code([source])
+                for star in source.stars:                # from core import *
+                    source.names.setdefault(app_object, f"{star}.{app_object}")
+            else:
+                broken[path] = text
+
+    def is_app(path: str, origin: str) -> bool:
+        module, _, name = origin.rpartition(".")
+        return any(name == given and _brings(repo, path, module, file) for file, given in known)
+
+    more = True
+    while more:                              # such a file can hand the app on to the next
+        more = {(path, name) for path, other in others.items()
+                for name, origin in other.sources[0].names.items()
+                if is_app(path, origin)} - known
+        known |= more
+    places = []
+    for path, other in others.items():
+        lines = [node.lineno for node, scopes in other.visit(other.sources[0])
+                 if _adds(node, other, scopes, lambda origin: is_app(path, origin))]
         if lines:
-            places[source.path] = min(lines)
-    return [(path, line, OUTSIDE.format(entry)) for path, line in places.items()]
+            places.append((path, min(lines), OUTSIDE.format(entry)))
+    modules = "|".join(sorted({re.escape(_module("", file)[-1]) for file, _ in known}))
+    imports = re.compile(rf"\b(from|import)\b[^\n]*\b({modules})\b".encode())
+    return places + [(path, None, UNREADABLE) for path, text in broken.items()
+                     if path not in layout.unopened and imports.search(text)]
 
 
-def _requirements(repo: Repo, path: str | None) -> tuple[dict[str, int], Places]:
-    """The packages in requirements.txt with their lines, and what is wrong with it."""
-    packages, blockers = {}, []
-    if path is None:
-        return packages, ([], [])
-    raw = repo.read(path)
-    try:
-        text = raw.decode("utf-8-sig") if raw is not None else None
-    except UnicodeDecodeError:
-        text = None
-    if text is None:
-        return packages, ([(path, None, LINK if path in repo.links else DAMAGED)], [])
-    for line, entry in _entries(text):
-        name, problem = _entry(entry)
-        if name:
-            packages.setdefault(name, line)
-        if problem and (problem != HASHES or not any(b[2] == HASHES for b in blockers)):
-            blockers.append((path, line, problem))       # hashes: usually on every line
-    if "fastapi" not in packages and not any(b[2] == OTHER_LIST for b in blockers):
-        blockers.append((path, None, NO_FASTAPI))
-    warnings = [(path, line, LARGE_PACKAGE.format(package)) for package, line in packages.items()
-                if any(package == large or package.startswith(f"{large}-") for large in LARGE)]
-    return packages, (blockers, warnings)
+def _is_test(path: str) -> bool:
+    name = posixpath.basename(path)
+    return name.startswith("test_") or name.endswith("_test.py") or name == "conftest.py"
 
 
-def _entries(text: str) -> Iterator[tuple[int, str]]:
-    """The entries as pip reads them: without comments, and with split lines joined."""
-    start, joined = 0, ""
-    for number, line in enumerate(text.splitlines(), 1):
-        start = start or number
-        if line.endswith("\\") and not line.lstrip().startswith("#"):
-            joined += line[:-1]
-            continue
-        yield start, COMMENT.sub("", joined + line).strip()
-        start, joined = 0, ""
-    yield start, joined.strip()
+def _brings(repo: Repo, path: str, module: str, wanted: str) -> bool:
+    """Whether importing `module` in the file `path` brings the file `wanted`. Which folder
+    Python starts from is not known, so the nearest one that has such a module counts."""
+    folder = path
+    while folder and module:
+        folder = posixpath.dirname(folder)
+        files, _ = repo.resolve(folder, module)
+        for file, name in files.items():
+            if name == module:
+                return file == wanted
+    return bool(module) and f".{'.'.join(_module('', wanted))}".endswith(f".{module}")
 
 
-def _entry(entry: str) -> tuple[str | None, str | None]:
-    """The package that an entry names, and why it blocks a move. An entry can hold a
-    password or a private address, so its text is never repeated."""
-    if not entry:
-        return None, None
-    if entry.startswith("-"):
-        other = entry.startswith(("-r", "-c", "--requirement", "--constraint"))
-        return None, OTHER_LIST if other else PIP_OPTION
-    if "://" in entry:
-        return None, WEB_ADDRESS
-    entry, _, option = entry.partition(" --")
-    try:
-        name = canonicalize_name(Requirement(entry).name)
-    except (ValueError, RecursionError):
-        return None, BAD_LINE
-    return name, (HASHES if option.startswith("hash") else PIP_OPTION) if option else None
-
-
-# Function apps
-
-def _triggers(repo: Repo, app_path: str | None) -> list[Place]:
-    place = _inside(repo, app_path)
-    if place is None:
-        return [("", None, WRONG_PATH)]
-    if place in repo.python:
-        place = posixpath.dirname(place)     # its other functions are beside it
-    found, broken = [], []
-    for path in _under(place, repo.python | repo.others | repo.links):
-        name = posixpath.basename(path)
-        if path in repo.links:
-            broken.append((path, None, LINK))
-        elif name == "function.json" or path in repo.python and "secret" not in name.lower():
-            text = repo.read(path)
-            kinds = None if text is None else (
-                _json_triggers(text) if name == "function.json"
-                else _decorators(repo, path, text))
-            if kinds is None:
-                broken.append((path, None, DAMAGED if name == "function.json" else UNREADABLE))
-            found += [(path, line, kind) for line, kind in kinds or ()]
-    blockers = [(path, line, TRIGGER.format(kind)) for path, line, kind in found
-                if kind != "http"]
-    if not found and not broken:
-        return [("", None, NO_FUNCTIONS)]
-    return blockers + broken
-
-
-def _decorators(repo: Repo, path: str, text: bytes) -> list[tuple[int, str]] | None:
-    """The line and kind of each trigger in the Python v2 model."""
-    if not any(word in text for word in (b"_trigger", b"azure.functions", b"arg_name")):
-        return []
-    tree = repo.tree(path)
-    if tree is None:
-        return None
-    found = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and _called(node) in ("AsgiFunctionApp", "WsgiFunctionApp"):
-            found.append((node.lineno, "http"))
-        for decorator in getattr(node, "decorator_list", ()):
-            name = _called(decorator)
-            options = {k.arg: k.value for k in getattr(decorator, "keywords", ())}
-            if name == "route":
-                found.append((decorator.lineno, "http"))
-            elif name == "generic_trigger":
-                found.append((decorator.lineno, _kind(plain_text(options.get("type")))))
-            elif name.endswith("_trigger"):
-                found.append((decorator.lineno,
-                              name.removesuffix("_trigger").replace("_", " ")))
-            elif name == "schedule" and "arg_name" in options:       # another name for timer
-                found.append((decorator.lineno, "timer"))
-    return found
-
-
-def _called(node: ast.AST) -> str:
-    """The last part of what is called: "route" for `@app.route(...)`."""
-    node = node.func if isinstance(node, ast.Call) else node
-    return getattr(node, "attr", "") or getattr(node, "id", "")
-
-
-def _json_triggers(text: bytes) -> list[tuple[int, str]] | None:
-    try:
-        data = json.loads(text)
-        lines = text.decode("utf-8-sig").splitlines()
-    except (ValueError, RecursionError):
-        return None
-    bindings = data.get("bindings") if isinstance(data, dict) else None
-    types = [b.get("type") for b in bindings if isinstance(b, dict)
-             ] if isinstance(bindings, list) else []
-    return [(next((n for n, line in enumerate(lines, 1) if f'"{kind}"' in line), 1), _kind(kind))
-            for kind in types if isinstance(kind, str) and kind.lower().endswith("trigger")]
-
-
-def _kind(name: str | None) -> str:
-    """"service bus" for "serviceBusTrigger". Text that is no such name is not repeated."""
-    if not name or not re.fullmatch(r"[A-Za-z]{1,40}", name):
-        return "special"
-    words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name).lower()
-    return words.removesuffix("trigger").strip() or "special"
+def _adds(node: ast.AST, code: Code, scopes: Scopes, is_app: Callable[[str], bool]) -> bool:
+    """`app.include_router(...)`, or `setup(app)` with a function that may do the same."""
+    if isinstance(node, ast.Attribute):
+        return node.attr in ADDS and is_app(code.origin(node.value, scopes))
+    if not isinstance(node, ast.Call):
+        return False
+    name = code.origin(node.func, scopes)
+    if name.startswith(ONLY_RUN) or hasattr(builtins, name):
+        return False
+    return any(is_app(code.origin(given, scopes))
+               for given in [*node.args, *(k.value for k in node.keywords)])

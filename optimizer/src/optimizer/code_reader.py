@@ -8,7 +8,7 @@ import os
 import posixpath
 import warnings
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -26,13 +26,24 @@ STARS = {
     "concurrent.futures": ("ProcessPoolExecutor",),
     "fastapi": ("FastAPI", "BackgroundTasks"),
     "multiprocessing": ("Process", "Pool"),
-    "os": ("environ", "getenv"),
+    "os": ("environ", "getenv", "popen", "system"),
     "pydantic": ("BaseSettings", "Field"),
     "pydantic_settings": ("BaseSettings",),
-    "subprocess": ("Popen",),
+    "subprocess": ("Popen", "call", "check_call", "check_output", "run"),
     "threading": ("Thread", "Timer"),
 }
 Scopes = tuple[dict[str, str], ...]      # what each name stands for, innermost scope first
+Place = tuple[str, int | None, str]      # path, line, and what was found there
+Places = tuple[list[Place], list[Place]]     # blockers and warnings
+
+# Why a file was not checked, for a reader who may not program.
+UNREADABLE = ("could not be checked: it is too large, damaged, or written for a newer Python than "
+              "this check knows")
+DAMAGED = "could not be checked: it is too large or damaged"
+LINK = "is a link to another place, so it could not be checked"
+SECRET = 'was not opened because its name contains "secret", so it could not be checked'
+WRONG_PATH = ("appPath must name a Python file or a folder inside the repository, and not a link, "
+              "a hidden folder or installed packages")
 
 
 class Repo:
@@ -88,6 +99,36 @@ class Repo:
             self._trees[path] = None if code is None else _parse(code)
         return self._trees[path]
 
+    def inside(self, app_path: str | None) -> str | None:
+        """`appPath` as the walk names it, or None. It is only compared, never opened, so
+        it cannot lead out of the repository."""
+        path = posixpath.normpath(app_path or ".")
+        path = "" if path == "." else path
+        known = not path or path in self.python or path in self.folders
+        return path if known and path not in self.links else None
+
+    def under(self, place: str, paths: Iterable[str]) -> list[str]:
+        """The paths that are `place` or inside it, without tests and built copies."""
+        return sorted(p for p in paths if is_app_code(p)
+                      and (not place or p == place or p.startswith(f"{place}/")))
+
+    def resolve(self, root: str, name: str) -> tuple[dict[str, str], bool]:
+        """The files that Python runs to import `name` from `root`, with their module
+        names, and whether all of it is there."""
+        files, base, parts = {}, root, name.split(".")
+        for count, part in enumerate(parts, 1):
+            base, module = join(base, part), ".".join(parts[:count])
+            if base in self.links:
+                return {**files, base: module}, True
+            if f"{base}/__init__.py" in self.python:
+                files[f"{base}/__init__.py"] = module
+            elif f"{base}.py" in self.python:
+                files[f"{base}.py"] = module
+                return files, count == len(parts)
+            elif base not in self.packages:
+                return files, False
+        return files, True
+
 
 @dataclass
 class Source:
@@ -105,22 +146,76 @@ class Source:
         return self.module.rpartition(".")[0]
 
 
+@dataclass
+class Class:
+    source: Source
+    node: ast.ClassDef
+    bases: list[str]                         # where they come from, in full
+
+    @property
+    def name(self) -> str:
+        return f"{self.source.module}.{self.node.name}"
+
+
 class Code:
-    """The files of one app, and what the names in them stand for."""
+    """The files of one app, and what the names in them stand for.
+
+    A class of the app is "store.Todos"; what `Todos()` gives, and so `self`, is
+    "store.Todos.()"."""
 
     def __init__(self, sources: list[Source]):
         self.sources = sources
         self._names = {source.module: source.names for source in sources}
         self._local = {source.module.split(".")[0] for source in sources}
-        self._texts: dict[str, str] = {}
+        self._texts: dict[str, ast.AST] = {}     # the constants, by their full names
+        self.classes: dict[str, Class] = {}
         for source in sources:
             source.names.update(_module_names(source))
         self._share_stars()
         for source in sources:
+            self._add_texts(source.module, source.tree)
+            for node in ast.walk(source.tree):
+                if isinstance(node, ast.ClassDef):
+                    one = Class(source, node, [self.origin(base, (source.names,))
+                                               for base in node.bases])
+                    self._add_texts(one.name, node)
+                    self.classes[one.name] = one
+        self.instances = self._name_instances()
+
+    def _add_texts(self, owner: str, body: ast.AST) -> None:
+        for target, value in assignments(body):
+            if plain_text(value) is not None:
+                self._texts[f"{owner}.{target.id}"] = value
+
+    def forget(self, defaults: set[int]) -> None:
+        """Texts that are only the default of a setting are no constants."""
+        self._texts = {name: node for name, node in self._texts.items()
+                       if id(node) not in defaults}
+
+    def _name_instances(self) -> set[str]:
+        """The classes of which a module makes an object when it is imported. The object's
+        name then stands for the class: `todos = Todos()`."""
+        made = set()
+        for source in self.sources:
+            given = Counter(target.id for target, _ in assignments(source.tree))
             for target, value in assignments(source.tree):
-                text = plain_text(value)
-                if text is not None:
-                    self._texts[f"{source.module}.{target.id}"] = text
+                name = (self.origin(value.func, (source.names,))
+                        if isinstance(value, ast.Call) else "")
+                if name in self.classes:
+                    made.add(name)
+                    if given[target.id] == 1:            # otherwise it can also be a dict
+                        source.names[target.id] = f"{name}.()"
+        return made
+
+    def family(self, name: str) -> Iterator[Class]:
+        """A class and the app's own classes it is based on, nearest first."""
+        todo, seen = [name], set()
+        while todo:
+            name = todo.pop(0)
+            if name in self.classes and name not in seen:
+                seen.add(name)
+                yield self.classes[name]
+                todo.extend(self.classes[name].bases)
 
     def _share_stars(self) -> None:
         """Local modules hand their names on through `from x import *`, also in a row."""
@@ -137,13 +232,19 @@ class Code:
         """Every node with the names known where it stands. Inside a function there is
         more than one scope. No recursion: a customer's code can be nested very deep."""
         todo: list[tuple[ast.AST, Scopes]] = [(source.tree, (source.names,))]
+        methods: dict[int, str] = {}         # by the id of the function: its class
         while todo:
             node, scopes = todo.pop()
             yield node, scopes
             inner, body = scopes, []
-            if isinstance(node, FUNCTIONS):
+            if isinstance(node, ast.ClassDef):
+                methods.update((id(child), f"{source.module}.{node.name}") for child in node.body)
+            elif isinstance(node, FUNCTIONS):
                 body = node.body if isinstance(node.body, list) else [node.body]
-                inner = (_function_names(node, body, source.package, scopes), *scopes)
+                given = _argument_names(node, methods.get(id(node)))
+                inner = (_function_names(node, body, source.package, (given, *scopes)), *scopes)
+                if isinstance(node.body, list):
+                    self._add_texts(f"<{id(node)}>", node)
             inside = {id(child) for child in body}
             # Decorators, defaults and annotations belong to the scope around it.
             todo.extend((child, inner if id(child) in inside else scopes)
@@ -152,7 +253,10 @@ class Code:
     def origin(self, node: ast.AST, scopes: Scopes) -> str:
         """Where a name really comes from: "threading.Thread" for `T` after
         `from threading import Thread as T`. "" when that cannot be told."""
-        name = _origin(node, scopes)
+        return self.follow(_origin(node, scopes))
+
+    def follow(self, name: str) -> str:
+        """The same name where it is defined, when other local modules only hand it on."""
         for _ in range(20):                  # modules can hand a name on in a circle
             further = self._handed_on(name)
             if further == name:
@@ -178,11 +282,15 @@ class Code:
         return name in self._names
 
     def text(self, node: ast.AST | None, scopes: Scopes) -> str | None:
-        """A text in the code, also through a constant of a module."""
-        text = plain_text(node)
-        if text is None and isinstance(node, (ast.Name, ast.Attribute)):
-            return self._texts.get(self.origin(node, scopes))
-        return text
+        """A text in the code, also through the constants in it: `f"redis://{HOST}"`. Only
+        to compare it with something, never to show it."""
+        def constant(part: ast.AST) -> str | None:
+            if not isinstance(part, (ast.Name, ast.Attribute)):
+                return None
+            # What an object has can come from its class: `Config().HOST`.
+            return plain_text(self._texts.get(self.origin(part, scopes).replace(".()", "")))
+
+        return plain_text(node, constant)
 
 
 def join(folder: str, name: str) -> str:
@@ -193,32 +301,36 @@ def is_app_code(path: str) -> bool:
     return not NOT_THE_APP & set(path.split("/"))
 
 
-def plain_text(node: ast.AST | None) -> str | None:
-    """A text as it is written. What is worked out while running becomes {}."""
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    if isinstance(node, ast.JoinedStr):
-        parts = node.values
-    elif is_joined(node):
-        parts, todo = [], [node]
-        while todo:                          # from the last part to the first
-            part = todo.pop()
-            if is_joined(part):
-                todo += [part.left, part.right]
-            else:
-                parts.insert(0, part)
-    else:
+def plain_text(node: ast.AST | None, constant: Callable[[ast.AST], str | None] = lambda _: None
+               ) -> str | None:
+    """A text as it is written, with its parts joined. `constant` may know the text of a
+    name; whatever else is worked out while running becomes {}."""
+    texts, todo = [], [node]
+    while todo:                              # from the last part to the first
+        part = todo.pop()
+        if is_joined(part):
+            todo += [part.left, part.right]
+        elif isinstance(part, ast.JoinedStr):
+            todo += part.values
+        elif isinstance(part, ast.FormattedValue):
+            todo.append(part.value)
+        elif isinstance(part, ast.Constant) and isinstance(part.value, str):
+            texts.append(part.value)
+        else:
+            texts.append(constant(part))
+    if all(text is None for text in texts):
         return None
-    texts = [part.value for part in parts if _is_plain(part)]
-    return "".join(part.value if _is_plain(part) else "{}" for part in parts) if texts else None
+    return "".join("{}" if text is None else text for text in reversed(texts))
 
 
 def is_joined(node: ast.AST | None) -> bool:
     return isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add)
 
 
-def _is_plain(node: ast.AST) -> bool:
-    return isinstance(node, ast.Constant) and isinstance(node.value, str)
+def called(node: ast.AST) -> str:
+    """The last part of what is called: "route" for `@app.route(...)`."""
+    node = node.func if isinstance(node, ast.Call) else node
+    return getattr(node, "attr", "") or getattr(node, "id", "")
 
 
 def own_nodes(body: list, stop: tuple = (*FUNCTIONS, ast.ClassDef)) -> Iterator[ast.AST]:
@@ -323,15 +435,26 @@ def _module_names(source: Source) -> dict[str, str]:
     return _names(nodes, source.package, (), lambda name: f"{source.module}.{name}")
 
 
+def _argument_names(node: ast.AST, owner: str | None) -> dict[str, str]:
+    """The arguments of a function. For a method of the class `owner`, `self` and `cls`
+    stand for that; but in `__init__` nothing is shared yet."""
+    given = node.args
+    names = {argument.arg: f"<{id(node)}>.{argument.arg}"
+             for argument in (*given.posonlyargs, *given.args, *given.kwonlyargs, given.vararg,
+                              given.kwarg) if argument}
+    if owner and given.args and not isinstance(node, ast.Lambda):
+        kinds = {called(decorator) for decorator in node.decorator_list}
+        if "staticmethod" not in kinds and node.name not in ("__init__", "__new__",
+                                                             "__post_init__"):
+            names[given.args[0].arg] = owner if "classmethod" in kinds else f"{owner}.()"
+    return names
+
+
 def _function_names(node, body: list, package: str, scopes: Scopes) -> dict[str, str]:
-    """The names of a function itself, which hide the same names of the module."""
+    """The names of a function itself, which hide the same names of the module. The first
+    of the `scopes` has its arguments."""
     nodes = list(own_nodes(body, stop=FUNCTIONS))
-    names = _names(nodes, package, scopes, lambda name: "")
-    arguments = node.args
-    for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
-                     arguments.vararg, arguments.kwarg):
-        if argument:
-            names[argument.arg] = ""
+    names = {**scopes[0], **_names(nodes, package, scopes, lambda name: f"<{id(node)}>.{name}")}
     for declared in nodes:
         if isinstance(declared, (ast.Global, ast.Nonlocal)):
             for name in declared.names:

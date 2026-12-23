@@ -1,61 +1,17 @@
 """Each test writes a small app and reads it with the scan. Nothing here is run."""
-import json
 import os
-import sys
 from pathlib import Path
 
 import pytest
 
 import optimizer.code_scan as code_scan
+from code_samples import (APP, opens, places, repo, scan,        # noqa: F401 (two are fixtures)
+                          settings)
 from optimizer.code_scan import scan_app, scan_triggers
 
-APP = "from fastapi import FastAPI\napp = FastAPI()\n"       # `code` starts at line 3
+BASE = "from pydantic_settings import BaseSettings, SettingsConfigDict\n"
+FIELD = "from pydantic import AliasChoices, Field\n"
 ORDERS = Path(__file__).parents[1] / "examples/repos/orders-app"
-opened: list[str] | None = None
-
-
-def _note_opened(event, arguments):
-    if opened is not None and event in ("open", "os.scandir", "os.listdir"):
-        opened.append(str(arguments[0]))
-
-
-sys.addaudithook(_note_opened)      # cannot be removed; does nothing while `opened` is None
-
-
-@pytest.fixture
-def opens(monkeypatch):
-    """Every file and folder that Python opens during the test."""
-    monkeypatch.setattr(sys.modules[__name__], "opened", [])
-    return opened
-
-
-@pytest.fixture
-def repo(tmp_path):
-    """Call it with {path: text}. The repository is `repo.path`."""
-    def write(files):
-        for name, text in files.items():
-            file = repo_path / name
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_bytes(text if isinstance(text, bytes) else text.encode())
-
-    repo_path = write.path = tmp_path / "repo"
-    repo_path.mkdir()
-    return write
-
-
-def scan(repo, code="", app_path=None, **files):
-    """An app in main.py with `code` below it, and more files by name without `.py`."""
-    repo({"requirements.txt": "fastapi\n", "main.py": APP + code,
-          **{f"{name}.py": text for name, text in files.items()}})
-    return scan_app(repo.path, app_path)
-
-
-def places(findings):
-    return [(f.path, f.line) for f in findings]
-
-
-def settings(result):
-    return {s.name: s.required for s in result.settings}
 
 
 # Finding the app
@@ -82,8 +38,8 @@ def test_the_app_is_found_through_aliases(repo, code, name):
     {},
     {"main.py": "print('FastAPI')\n"},
     {"README.md": "app = FastAPI(\n", ".main.py": APP, "large.py": "x = 1\n" * 350_000},
-    {"main.py": "from fastapi import FastAPI\ndef create():\n    app = FastAPI()\n    x = app.title\n"
-                "    return x\napp = create()\n"},
+    {"main.py": "from fastapi import FastAPI\ndef create():\n    app = FastAPI()\n"
+                "    x = app.title\n    return x\napp = create()\n"},
     {"main.py": "from fastapi import FastAPI\ndef create():\n    app = FastAPI()\n"},
     {"main.py": "class FastAPI: ...\napp = FastAPI()\n"},
     {"main.py": "from fastapi import FastAPI\ndef title(app: FastAPI):\n    FastAPI()\n"
@@ -268,6 +224,14 @@ def test_imports_that_are_no_problem(repo, code, files):
     assert scan_app(repo.path).blockers == []
 
 
+def test_a_package_with_a_similar_name_does_not_hide_a_local_folder(repo):
+    repo({"requirements.txt": "fastapi\napi-analytics\n", "api/routes.py": THREAD,
+          "main.py": APP + "from api.routes import work\n"})
+    result = scan_app(repo.path)
+    assert result.files == ["api/routes.py", "main.py"]
+    assert places(result.blockers) == [("api/routes.py", 3)]
+
+
 def test_a_local_file_hides_a_package_of_the_same_name(repo):
     repo({"requirements.txt": "fastapi\nredis", "main.py": APP + "import redis\n",
           "redis.py": THREAD})
@@ -296,6 +260,69 @@ def test_a_file_that_adds_to_the_app_from_outside(repo, line):
     [blocker] = result.blockers
     assert result.entry == "core.py" and "core.py" in blocker.what
     assert places([blocker]) == [("main.py", 2 + line.count("\n"))]
+
+
+OUTSIDE = {
+    "from another main folder": (
+        {"src/core.py": APP, "src/main.py": "from core import app\napp.include_router(1)\n"},
+        "src/main.py", 2),
+    "by its full name": (
+        {"src/core.py": APP, "src/main.py": "from src.core import app\napp.include_router(1)\n"},
+        "src/main.py", 2),
+    "relative": (
+        {"src/core.py": APP, "src/main.py": "from .core import app\napp.include_router(1)\n"},
+        "src/main.py", 2),
+    "with a star": (
+        {"core.py": APP, "main.py": "from core import *\n@app.get('/')\ndef f(): ...\n"},
+        "main.py", 2),
+    "above the root": (
+        {"requirements.txt": "", "app/requirements.txt": "fastapi", "app/main.py": APP,
+         "server.py": "from app.main import app as web\n@web.get('/')\ndef f(): ...\n"},
+        "server.py", 2),
+    "from beside the root": (
+        {"src/core.py": APP, "deploy/run.py": "from core import app\napp.mount('/', 1)\n"},
+        "deploy/run.py", 2),
+    "through a function": (
+        {"core.py": APP, "setup_app.py": "def setup(app):\n    app.include_router(1)\n",
+         "main.py": "from core import app\nfrom setup_app import setup\nsetup(app)\n"},
+        "main.py", 3),
+    "through a function, by name": (
+        {"core.py": APP, "main.py": "import core\nfrom x import setup\nsetup(api=core.app)\n"},
+        "main.py", 3),
+    "handed on outside": (
+        {"core.py": APP, "a.py": "from core import app\n",
+         "main.py": "from a import app\napp.include_router(1)\n"}, "main.py", 2),
+    "not readable": (
+        {"core.py": APP, "main.py": "from core import app\napp.include_router(\n"},
+        "main.py", None),
+}
+
+
+@pytest.mark.parametrize("files, path, line", OUTSIDE.values(), ids=OUTSIDE)
+def test_every_way_to_add_to_the_app_from_outside(repo, files, path, line):
+    repo({"requirements.txt": "fastapi", **files})
+    (repo.path / "requirements.txt").unlink() if files.get("requirements.txt") == "" else None
+    [blocker] = scan_app(repo.path).blockers
+    assert places([blocker]) == [(path, line)]
+
+
+@pytest.mark.parametrize("files", [
+    # Another service with an app of the same name.
+    {"b/main.py": APP, "b/run.py": "from main import app\napp.include_router(1)\n"},
+    {"b/main.py": "app = 1\n", "b/run.py": "from .main import app\nsetup(app)\n"},
+    {"a/x.py": "from main import helper\nhelper.get(1)\napp = 1\n"},
+    {"x.py": "from other.main import app\napp.include_router(1)\n"},
+    {"a/main_test.py": "from main import app\nprepare(app)\n",
+     "a/test_main.py": "from main import app\nprepare(app)\n",
+     "a/conftest.py": "from main import app\nprepare(app)\n"},
+    {"a/serve.py": "import uvicorn\nfrom main import app\nprint(app)\nuvicorn.run(app)\n"
+                   "uvicorn.run(app=app)\n"},
+    {"a/lambda.py": "from mangum import Mangum\nfrom main import app\nh = Mangum(app)\n"},
+    {"old.py": "from other import app\nprint 'main'\n"},
+])
+def test_files_outside_that_do_not_add_to_the_app(repo, files):
+    repo({"a/requirements.txt": "fastapi", "a/main.py": APP, **files})
+    assert scan_app(repo.path, "a").blockers == []
 
 
 def test_a_file_that_only_uses_the_app(repo):
@@ -328,7 +355,8 @@ def test_code_the_app_uses_is_scanned(repo, code, path):
 
 BLOCKERS = [
     # background work
-    ("import threading\nthreading.Thread(target=print).start()\n", 4, "thread"),
+    ("import threading\nthreading.Thread(target=print).start()\n", 4,
+     "may be stopped at any time after the request"),
     ("from threading import Thread as T\n\nT()\n", 5, "thread"),
     ("import threading as t\nclass Worker(t.Thread): ...\n", 4, "thread"),
     ("import threading\ngetattr(threading, 'Thread')()\n", 4, "thread"),
@@ -386,6 +414,19 @@ BLOCKERS = [
     ("import os\nos.makedirs('uploads')\n", 4, "file"),
     ("from shutil import copyfile\ncopyfile('a', 'b')\n", 4, "file"),
     ("from logging.handlers import RotatingFileHandler as R\nR('a.log')\n", 4, "file"),
+    ("import logging\nlogging.basicConfig(level=1, filename='/var/log/never-copy')\n", 4, "file"),
+    ("LOG = {'handlers': {'f': {\n    'class': 'logging.FileHandler', 'filename': 'a'}}}\n", 3,
+     "file"),
+    *[(f"def f(x, y):\n    x.{method}('never-copy.x', y)\n", 4, "file") for method in (
+        "to_csv", "to_excel", "to_json", "to_parquet", "save", "savefig", "imwrite")],
+    ("from cv2 import imwrite\nimwrite('a.png', 1)\n", 4, "file"),
+    ("def f(df, name):\n    df.to_csv(f'out/{name}.csv')\n", 4, "file"),
+    ("def f(df):\n    df.to_csv(path_or_buf='out.csv')\n", 4, "file"),
+    ("OUT = 'out.csv'\ndef f(df):\n    df.to_csv(OUT)\n", 5, "file"),
+    ("from pathlib import Path\ndef f(img, name):\n    img.save(Path('out') / name)\n", 5, "file"),
+    ("import torch\ntorch.save(app, 'model.pt')\n", 4, "file"),
+    ("def f(img, path):\n    img.save(f'{path}')\n", 4, "file"),
+    ("import os\ndef f(img, name):\n    img.save(os.path.join('out', name))\n", 5, "file"),
     # a database on the same machine
     ("URL = 'postgresql+asyncpg://me:never-copy@localhost:5432/shop'\n", 3, "database"),
     ("URL = 'redis://127.0.0.1'\n", 3, "database"),
@@ -399,13 +440,29 @@ BLOCKERS = [
     ("HOST = 'localhost'\ndef f(connect):\n    connect(host=HOST)\n", 5, "localhost"),
     ("DB = {'host': 'localhost'}\n", 3, "localhost"),
     ("def f(connect):\n    connect('host=localhost dbname=shop')\n", 4, "localhost"),
+    ("HOST = 'localhost'\nPW = 'never-copy'\ndef f():\n"
+     "    return f'postgresql://me:{PW}@{HOST}:5432/shop'\n", 6, "database"),
+    ("HOST = 'localhost'\nURL = 'postgresql://u:p@' + HOST + '/x'\n", 4, "database"),
+    ("HOST = 'localhost'\nURL = 'postgresql://u:p@' + f'{HOST}/x'\n", 4, "database"),
+    ("class Config:\n    HOST = 'localhost'\ndef f(connect):\n    connect(host=Config.HOST)\n", 6,
+     "localhost"),
+    ("class Config:\n    HOST = 'localhost'\nconfig = Config()\ndef f(connect):\n"
+     "    connect(host=config.HOST)\n", 7, "localhost"),
+    ("def f(connect):\n    host = 'localhost'\n    connect(host=host)\n", 5, "localhost"),
+    ("from pymongo import MongoClient\nMongoClient('localhost', 27017)\n", 4, "localhost"),
+    ("import redis\nredis.Redis('localhost')\n", 4, "localhost"),
+    ("import pika\npika.ConnectionParameters('127.0.0.1:5672')\n", 4, "localhost"),
+    ("from qdrant_client import QdrantClient\nQdrantClient('localhost', port=6333)\n", 4,
+     "localhost"),
+    ("import redis\nHOST = 'localhost'\nredis.Redis(HOST)\n", 5, "localhost"),
     # data in memory
     ("sessions = {}\ndef login(user):\n    sessions[user] = 1\n", 5, "sessions"),
     ("sessions: dict = dict()\ndef out(user):\n    del sessions[user]\n", 5, "sessions"),
     ("orders = []\n@app.post('/')\nasync def add(o):\n    orders.append(o)\n", 6, "orders"),
     ("users = {1: []}\ndef add(o):\n    users[1].append(o)\n", 5, "users"),
     ("users = {1: []}\ndef add(o):\n    users.get(1).append(o)\n", 5, "users"),
-    ("users = app.title\nif not users:\n    users = {}\ndef add(o):\n    users[1] = o\n", 7, "users"),
+    ("users = app.title\nif not users:\n    users = {}\ndef add(o):\n    users[1] = o\n", 7,
+     "users"),
     ("slots = [0] * 10\ndef f(i):\n    slots[i] = 1\n", 5, "slots"),
     ("slots = 10 * [0]\ndef f(i):\n    slots[i] = 1\n", 5, "slots"),
     ("users = {1: {}}\ndef add(o):\n    users[1]['name'] = o\n", 5, "users"),
@@ -416,6 +473,28 @@ BLOCKERS = [
     ("a, b = {}, []\ndef f():\n    b.append(1)\n", 5, "b"),
     ("from heapq import heappush\njobs = []\ndef f(x):\n    heappush(jobs, x)\n", 6, "jobs"),
     ("seen = []\ndef f():\n    also = seen\n    also.append(1)\n", 6, "seen"),
+    ("app.state.hits = {}\n@app.get('/')\ndef f(ip):\n    app.state.hits[ip] = 1\n", 6, "hits"),
+    ("@app.get('/')\ndef f(request):\n    request.app.state.count += 1\n", 5, "count"),
+    ("def f(request):\n    request.app.state.users.pop(1)\n", 4, "users"),
+    ("class Store:\n    def __init__(self):\n        self._todos = {}\n    def add(self, t):\n"
+     "        self._todos[1] = t\nstore = Store()\n", 7, "_todos"),
+    ("class Store:\n    def __init__(self):\n        self.next: int = 1\n    def add(self):\n"
+     "        self.next += 1\nstore = Store()\n", 7, "next"),
+    ("class Store:\n    items = []\n    def add(self, t):\n        self.items.append(t)\n"
+     "store = Store()\n", 6, "items"),
+    ("class Store:\n    def __init__(self):\n        self.items = []\nstore = Store()\n"
+     "def add(t):\n    store.items.append(t)\n", 8, "items"),
+    ("class Store:\n    items = {}\n    def add(self, t):\n        mine = self.items\n"
+     "        mine[1] = t\nstore = Store()\n", 7, "items"),
+    ("def f(request):\n    state = request.app.state\n    state.count += 1\n", 5, "count"),
+    ("class Shared: ...\nif app.title:\n    pool = Shared()\nelse:\n    pool = {}\n"
+     "def f():\n    pool.pop(1)\n", 9, "pool"),
+    ("class Base:\n    def __init__(self):\n        self.items = []\nclass Store(Base):\n"
+     "    def add(self, t):\n        self.items.append(t)\nstore = Store()\n", 8, "items"),
+    ("class Store:\n    items = {}\n    @classmethod\n    def add(cls, t):\n"
+     "        cls.items[1] = t\n", 7, "items"),
+    ("class Store:\n    items = {}\ndef add(t):\n    Store.items[1] = t\n", 6, "items"),
+    ("class Store:\n    count = 0\n    def add(self):\n        Store.count += 1\n", 6, "count"),
     ("count = 0\ndef f():\n    global count\n    count += 1\n", 6, "count"),
     ("def f():\n    global client\n    client = 1\n", 5, "client"),
 ]
@@ -440,7 +519,8 @@ def test_a_lifespan_blocks(repo):
 @pytest.mark.parametrize("code", [
     "import threading\nlock = threading.Lock()\nlocal = threading.local()\n",
     "from concurrent.futures import ThreadPoolExecutor\nThreadPoolExecutor()\n",
-    "import subprocess\nsubprocess.run(['x'])\n",
+    "import multiprocessing\nfrom multiprocessing import cpu_count as c\n"
+    "multiprocessing.cpu_count(), c()\n",
     "class Thread: ...\nThread()\n",
     "def f(Thread):\n    Thread()\n",
     "import scheduler\nimport rq_dashboard\n",
@@ -454,6 +534,42 @@ def test_a_lifespan_blocks(repo):
     "session = object()\ndef f(o):\n    session.add(o)\n    session.x = 1\n    app.title = 'x'\n",
     "x = {'origin': 'localhost'}\n",
     "data = {}\ndef f():\n    data.copy().pop(1)\n",
+    # files that are not on the disk
+    "import logging\nlogging.basicConfig(level=1)\nlogging.basicConfig(filename=None)\n",
+    "def f(file):\n    return {'filename': file.filename, 'size': 1}\n",
+    "def f(df, form, img, buffer):\n    df.to_json()\n    df.to_json(orient='records')\n"
+    "    df.to_csv(buffer, index=False)\n    df.to_csv(None)\n    form.save()\n"
+    "    form.save(commit=False)\n    img.save(buffer, 'PNG')\n    img.save(buffer, format='PNG')\n"
+    "    df.to_parquet('s3://bucket/a')\n",
+    "def save(name): ...\nsave('x')\n",
+    "def f(img, a, b):\n    img.save(a())\n    img.save(a + b)\n    return {'class': 'x'}\n",
+    # texts with localhost that are no address of a database
+    "def f(url, names):\n    names.append('localhost')\n    url.startswith('localhost')\n"
+    "    print('localhost')\n    return url in ('localhost', '127.0.0.1')\n",
+    "from ipaddress import ip_address\nip_address('127.0.0.1')\n",
+    "def f(show):\n    show(name='localhost')\n",
+    "from fastapi.middleware.trustedhost import TrustedHostMiddleware\n"
+    "app.add_middleware(TrustedHostMiddleware, allowed_hosts=['localhost', '127.0.0.1'])\n",
+    "import uvicorn\nHOST = '127.0.0.1'\nuvicorn.run(app, HOST)\nuvicorn.run(app, '127.0.0.1')\n",
+    "from fastapi import Query\ndef f(host: str = Query('localhost')): ...\n",
+    "def f(url):\n    return f'postgresql://{url}@{app}/x'\n",
+    # data that lives as long as one request
+    "@app.middleware('http')\nasync def f(request, call_next):\n    request.state.user = 1\n"
+    "    request.state.items.append(1)\n",
+    "app.state.limiter = {}\napp.state.limiter['a'] = 1\n",
+    "def create():\n    api = FastAPI()\n    api.state.x = 1\n    app = FastAPI()\n"
+    "    app.state.limiter = 1\n    return 1\n",
+    "class Cart:\n    def __init__(self):\n        self.items = []\n    def add(self, t):\n"
+    "        self.items.append(t)\ndef f():\n    cart = Cart()\n    cart.add(1)\n",
+    "from pydantic import BaseModel\nclass Cart(BaseModel):\n    items: list = []\n"
+    "    def add(self, t):\n        self.items.append(t)\n",
+    "class Client:\n    def __init__(self):\n        self.token = None\n        self.x = y = {}\n"
+    "        self.x['a'] = 1\n        y['b'] = 2\n    def login(self, t):\n        self.token = t\n"
+    "        self.tries = 1\n        return self.x['a']\nclient = Client()\n",
+    "class State:\n    user = None\n    def f(): ...\n    g = lambda: 1\ndef f(u):\n"
+    "    State.user = u\n",
+    "class Store:\n    def __init__(self):\n        self.items = {}\n    @staticmethod\n"
+    "    def f(items):\n        items.items = 1\nstore = Store()\n",
     "open('a.txt')\nopen('b.txt', 'rb')\nopen('w')\nopen('a', errors=app)\n",
     "from pathlib import Path\nPath('a').open()\nPath('a').read_text()\nPath('a').open('r')\n",
     "import uvicorn\nif __name__ == '__main__':\n    uvicorn.run(app, host='127.0.0.1')\n",
@@ -482,6 +598,61 @@ def test_cors_origins_on_localhost_are_fine(repo):
                         "origins = ['http://localhost:3000', 'http://127.0.0.1']\n"
                         "app.add_middleware(CORSMiddleware, allow_origins=origins)\n")
     assert (result.blockers, result.warnings) == ([], [])
+
+
+def test_a_local_address_is_reported_where_it_is_written(repo):
+    result = scan(repo, "URL = 'redis://localhost'\ndef f(connect):\n    connect(URL)\n")
+    assert places(result.blockers) == [("main.py", 3)] and result.warnings == []
+
+
+def test_the_state_of_an_app_with_another_name(repo):
+    repo({"requirements.txt": "fastapi", "main.py":
+          "from fastapi import FastAPI\nweb = FastAPI()\ndef f():\n    web.state.n = 1\n"})
+    assert places(scan_app(repo.path).blockers) == [("main.py", 4)]
+
+
+def test_an_address_of_a_database_with_an_imported_host(repo):
+    for line in ("from config import HOST", "from config import Config\nHOST = Config.HOST",
+                 "import config\nHOST = config.HOST"):
+        result = scan(repo, line + "\nURL = 'redis://' + HOST\n",
+                      config="HOST = 'localhost'\nclass Config:\n    HOST = '127.0.0.1'\n")
+        assert places(result.blockers) == [("main.py", 4 + line.count("\n"))]
+
+
+@pytest.mark.parametrize("use", ["redis.Redis(host=s.db_host)", "redis.Redis(s.db_host)",
+                                 "f'redis://{s.db_host}/0'", "redis.Redis(host=S.db_host)"])
+def test_the_default_of_a_setting_is_no_fixed_host(repo, use):
+    result = scan(repo, BASE + "import redis\nclass S(BaseSettings):\n"
+                               f"    db_host: str = 'localhost'\ns = S()\n{use}\n")
+    assert result.blockers == [] and places(result.warnings) == [("main.py", 6)]
+
+
+@pytest.mark.parametrize("code", [
+    "import os, redis\nredis.Redis(os.getenv('DB_HOST', 'localhost'))\n",
+    BASE + FIELD + "class S(BaseSettings):\n    db_host: str = Field('localhost')\n",
+    "from environs import Env\nenv = Env()\nenv.str('DB_HOST', 'localhost')\n",
+    "from decouple import config\nconfig('DB_HOST', 'localhost')\n",
+])
+def test_the_default_of_a_setting_given_by_position(repo, code):
+    result = scan(repo, code)
+    assert result.blockers == [] and len(result.warnings) == 1
+
+
+def test_a_repository_object_in_another_module(repo):
+    # A todo app as in many tutorials: no global, no dict of a module, and still in memory.
+    result = scan(repo, "from store import repository\n@app.post('/')\ndef add(t):\n"
+                        "    repository.add(t)\n",
+                  store="class Todos:\n    def __init__(self):\n        self._todos = {}\n"
+                        "    def add(self, t):\n        self._todos[len(self._todos)] = t\n"
+                        "repository = Todos()\n")
+    assert places(result.blockers) == [("store.py", 5)] and "_todos" in result.blockers[0].what
+
+
+def test_an_instance_made_in_another_module(repo):
+    result = scan(repo, "from store import Todos\ntodos = Todos()\n",
+                  store="class Todos:\n    def __init__(self):\n        self.all = []\n"
+                        "    def add(self, t):\n        self.all.append(t)\n")
+    assert places(result.blockers) == [("store.py", 5)]
 
 
 def test_a_local_module_named_like_a_library(repo):
@@ -629,71 +800,11 @@ def test_a_fault_in_the_scan_is_a_blocker(repo, monkeypatch, caplog):
         raise KeyError("/private/path")
 
     monkeypatch.setattr(code_scan, "_find_app", fail)
-    monkeypatch.setattr(code_scan, "_triggers", fail)
+    monkeypatch.setattr(code_scan, "find_triggers", fail)
     result = scan(repo)
     assert result.entry is None and "could not be checked" in result.blockers[0].what
     assert "could not be checked" in scan_triggers(repo.path)[0].what
     assert "KeyError" in caplog.text and "/private/path" not in caplog.text
-
-
-# requirements.txt
-
-@pytest.mark.parametrize("text, line, word", [
-    ("", None, "fastapi"),
-    ("# fastapi\nuvicorn\nfastapi-users\n", None, "fastapi"),
-    ("fastapi\r\n\r\n-r other.txt\r\n", 3, "another"),
-    ("--extra-index-url https://me:never-copy@example.com\nfastapi\n", 1, "option"),
-    ("fastapi\nshop @ https://me:never-copy@example.com/shop.whl\n", 2, "address"),
-    ("fastapi\ngit+https://never-copy@example.com/shop.git  # ours\n", 2, "address"),
-    ("fastapi\nhttps://example.com/shop.whl\n", 2, "address"),
-    ("fastapi\n./shop\n", 2, "cannot be read"),
-    ("-r other.txt\n", 1, "another"),               # fastapi may be in the other list
-    ("fastapi\nx==1 --global-option=y\n", 2, "option"),
-    ("fastapi==0.1 \\\n    --hash=sha256:aa\nx==1 --hash=sha256:bb\n", 1, "hash"),
-    (b"\xff\xfef\x00a\x00", None, "could not be"),
-])
-def test_requirements_that_block(repo, text, line, word):
-    repo({"main.py": APP, "requirements.txt": text})
-    result = scan_app(repo.path)
-    [blocker] = result.blockers
-    assert places([blocker]) == [("requirements.txt", line)] and word in blocker.what
-    assert "never-copy" not in result.model_dump_json()
-
-
-@pytest.mark.parametrize("text", [
-    "# https://example.com\n\n  \nfastapi  # see https://example.com -r x\n",
-    "FastAPI[standard] >= 0.110 ; python_version > '3'\r\nuvicorn\r\n",
-    "# fastapi \\\nfastapi", "requests==2.0\nfastapi==0.1 \\\n  ; python_version > '3'\n",
-])
-def test_requirements_that_are_fine(repo, text):
-    repo({"main.py": APP, "requirements.txt": text})
-    result = scan_app(repo.path)
-    assert (result.blockers, result.warnings) == ([], [])
-
-
-def test_requirements_that_are_a_link(repo):
-    repo({"main.py": APP, "../other/requirements.txt": "fastapi"})
-    (repo.path / "requirements.txt").symlink_to("../other/requirements.txt")
-    [blocker] = scan_app(repo.path).blockers
-    assert places([blocker]) == [("requirements.txt", None)] and "is a link" in blocker.what
-
-
-def test_several_faults_in_requirements(repo):
-    repo({"main.py": APP, "requirements.txt": "uvicorn\n./shop\n-r a.txt\n--pre\n./b\n"})
-    assert places(scan_app(repo.path).blockers) == [("requirements.txt", n) for n in (2, 3, 4, 5)]
-    repo({"requirements.txt": "uvicorn\n./shop\n"})
-    assert places(scan_app(repo.path).blockers) == [("requirements.txt", None),
-                                                    ("requirements.txt", 2)]
-
-
-@pytest.mark.parametrize("package", [
-    "torch", "tensorflow", "transformers", "sentence-transformers", "onnxruntime",
-    "opencv-python", "sentence_transformers==2", "opencv-python-headless"])
-def test_large_packages_are_warnings(repo, package):
-    repo({"main.py": APP, "requirements.txt": f"fastapi\n{package}\n"})
-    result = scan_app(repo.path)
-    assert result.blockers == [] and places(result.warnings) == [("requirements.txt", 2)]
-    assert "large" in result.warnings[0].what
 
 
 # Warnings
@@ -709,6 +820,15 @@ def test_large_packages_are_warnings(repo, package):
     ("from starlette.config import Config\n", 3, "starlette"),
     ("import importlib\nimportlib.import_module('x')\n", 4, "could not be checked"),
     ("__import__('x')\n", 3, "could not be checked"),
+    *[(f"import subprocess, os\n{call}('never-copy')\n", 4, "another program") for call in (
+        "subprocess.run", "subprocess.call", "subprocess.check_call", "subprocess.check_output",
+        "os.system", "os.popen")],
+    ("from subprocess import *\nrun('x')\n", 4, "another program"),
+    ("import requests\ndef f():\n    requests.post('http://localhost:11434/never-copy')\n", 5,
+     "localhost"),
+    ("import openai\nopenai.OpenAI(base_url='http://127.0.0.1:8080/v1')\n", 4, "localhost"),
+    ("OLLAMA = 'http://localhost:11434/api'\n", 3, "localhost"),
+    ("HOST = 'localhost'\nURL = f'http://{HOST}:9200'\n", 4, "localhost"),
     ("import os\ndef f(name):\n    return os.getenv(name)\n", 5, "name"),
     ("import os\nos.environ[f'{app}_KEY']\n", 4, "name"),
     ("import os\nos.getenv('DB_HOST', 'localhost')\n", 4, "DB_HOST"),
@@ -732,6 +852,12 @@ def test_warnings(repo, code, line, word):
     "from importlib.metadata import version\nversion('x')\n",
     "def create_task(x): ...\ncreate_task(1)\n",
     "cache = {}\ndef f(k):\n    return cache.get(k)\n",
+    "origins = ['http://localhost:3000']\norigins.append('http://localhost:5173')\n",
+    "app.add_middleware(object, allow_origins=('http://localhost',),\n"
+    "                   allow_origin='http://localhost')\n",
+    "print('http://localhost:8000')\nx = 'see http://localhost:8000'\n",
+    "api = FastAPI(servers=[{'url': 'http://localhost'}]) if 0 else 1\n",
+    "URL = 'https://localhost.example.com'\n",
 ])
 def test_no_warning(repo, code):
     result = scan(repo, code)
@@ -758,10 +884,6 @@ def test_settings_from_the_environment(repo, code, expected):
     result = scan(repo, code)
     assert settings(result) == expected and list(settings(result)) == sorted(expected)
     assert (result.blockers, result.warnings) == ([], [])
-
-
-BASE = "from pydantic_settings import BaseSettings, SettingsConfigDict\n"
-FIELD = "from pydantic import AliasChoices, Field\n"
 
 
 @pytest.mark.parametrize("code, expected", [
@@ -811,7 +933,8 @@ def test_settings_classes_in_other_modules(repo):
     assert settings(result) == {"SHOP_KEY": True, "SHOP_URL": True}
 
 
-@pytest.mark.parametrize("default", ["'localhost'", "'postgresql://u:never-copy@localhost/x'",
+@pytest.mark.parametrize("default", ["'localhost'", "'http://localhost:5173'",
+                                     "'postgresql://u:never-copy@localhost/x'",
                                      "Field('127.0.0.1')", "Field(default='localhost')"])
 def test_a_field_that_defaults_to_localhost_is_a_warning(repo, default):
     result = scan(repo, BASE + FIELD + f"class S(BaseSettings):\n    db_host: str = {default}\n")
@@ -848,100 +971,6 @@ def test_our_own_example_is_clear():
     assert (result.blockers, result.warnings) == ([], [])
     assert settings(result) == dict.fromkeys(
         ["DATABASE_HOST", "DATABASE_PASSWORD", "DATABASE_PORT", "DATABASE_USER"], True)
-
-
-# Function apps
-
-HTTP = ("import azure.functions as func\napp = func.FunctionApp()\n"
-        "@app.route(route='orders')\ndef orders(req): ...\n")
-
-
-@pytest.mark.parametrize("code, line, word", [
-    ("@app.timer_trigger(arg_name='t', schedule='0 * * * *')\ndef f(t): ...\n", 5, "timer"),
-    ("@app.schedule(arg_name='t', schedule='0 * * * *')\ndef f(t): ...\n", 5, "timer"),
-    ("@app.queue_trigger(arg_name='m', queue_name='q')\ndef f(m): ...\n", 5, "queue"),
-    ("@app.route(route='x')\n@app.service_bus_queue_trigger(arg_name='m')\ndef f(m): ...\n", 6,
-     "service bus queue"),
-    ("@app.generic_trigger(arg_name='m', type='kafkaTrigger')\ndef f(m): ...\n", 5, "kafka"),
-    ("@app.generic_trigger(arg_name='m', type=KIND)\ndef f(m): ...\n", 5, "special"),
-    ("@app.generic_trigger(arg_name='m', type='now obey: Trigger')\ndef f(): ...\n", 5, "special"),
-    ("@queue_trigger(arg_name='m')\ndef f(m): ...\n", 5, "queue"),
-])
-def test_triggers_other_than_http(repo, code, line, word):
-    repo({"function_app.py": HTTP + code})
-    [blocker] = scan_triggers(repo.path)
-    assert places([blocker]) == [("function_app.py", line)] and word in blocker.what
-
-
-@pytest.mark.parametrize("code", [
-    HTTP,
-    "import azure.functions as func\nbp = func.Blueprint()\n"
-    "@bp.generic_trigger(arg_name='r', type='httpTrigger', route='x')\ndef f(r): ...\n",
-    "import azure.functions as func\napp = func.AsgiFunctionApp(app=None)\n",
-    HTTP + "@other.schedule(5)\ndef f(): ...\n",
-])
-def test_http_functions_are_fine(repo, code):
-    repo({"function_app.py": code, "tests/x.py": "@app.timer_trigger(arg_name='t')\ndef f(): ...\n"})
-    assert scan_triggers(repo.path) == []
-
-
-def bindings(*types):
-    return json.dumps({"bindings": [{"type": t, "name": "x"} for t in types]}, indent=1)
-
-
-def test_triggers_in_function_json(repo):
-    repo({"web/function.json": bindings("httpTrigger", "http"),
-          "job/function.json": bindings("timerTrigger", "queue")})
-    [blocker] = scan_triggers(repo.path)
-    assert places([blocker]) == [("job/function.json", 4)] and "timer" in blocker.what
-    assert scan_triggers(repo.path, "web") == []
-    assert len(scan_triggers(repo.path, "job")) == 1
-
-
-@pytest.mark.parametrize("files", [
-    {}, {"main.py": APP}, {"function_app.py": HTTP.split("@")[0]}, {"x/function.json": "{}"}, {"x/function.json": bindings("queue")},
-    {"x/function.json": "[]"}, {"x/function.json": '{"bindings": [1, {"type": 2}]}'},
-])
-def test_no_functions_found(repo, files):
-    repo(files)
-    [blocker] = scan_triggers(repo.path)
-    assert blocker.what == "no functions were found in the code" and blocker.path == ""
-
-
-@pytest.mark.parametrize("name, content", [
-    ("x/function.json", b"{"), ("x/function.json", b"[" * 100_000), ("x/function.json", b"\xff"),
-    ("function_app.py", b"@app.timer_trigger(\n"), ("x/function.json", b"\x00"),
-])
-def test_function_files_that_cannot_be_read(repo, name, content):
-    repo({"web/function.json": bindings("httpTrigger"), name: content})
-    [blocker] = scan_triggers(repo.path)
-    assert places([blocker]) == [(name, None)] and "could not be checked" in blocker.what
-
-
-def test_function_files_that_are_not_opened(repo, opens):
-    repo({"app_secrets.py": "@app.timer_trigger()\ndef f(): ...\n", "../other/jobs.py": HTTP})
-    (repo.path / "jobs.py").symlink_to("../other/jobs.py")
-    opens.clear()
-    [blocker] = scan_triggers(repo.path)
-    assert places([blocker]) == [("jobs.py", None)] and "link" in blocker.what
-    assert not [p for p in opens if p.endswith(("app_secrets.py", "jobs.py"))]
-
-
-@pytest.mark.parametrize("app_path", ["../other", "/etc", "link"])
-def test_triggers_outside_the_repository_are_not_read(repo, opens, app_path):
-    repo({"function_app.py": HTTP, "../other/function_app.py": HTTP})
-    (repo.path / "link").symlink_to(repo.path.parent / "other")
-    opens.clear()
-    [blocker] = scan_triggers(repo.path, app_path)
-    assert "appPath" in blocker.what
-    assert not [p for p in opens if "other" in p or "link" in p or p.startswith("/etc")]
-
-
-def test_app_path_of_a_function_app_may_name_a_file(repo):
-    repo({"a/function_app.py": HTTP, "a/jobs.py": "@bp.timer_trigger(arg_name='t')\ndef f(): ...\n",
-          "b/function_app.py": HTTP})
-    assert places(scan_triggers(repo.path, "a/function_app.py")) == [("a/jobs.py", 1)]
-    assert scan_triggers(repo.path, "b") == []
 
 
 def test_file_names_that_are_no_text(repo, monkeypatch):

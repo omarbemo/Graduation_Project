@@ -1,10 +1,9 @@
 """The names of the settings that an app reads. Never their values."""
 import ast
 import re
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 
-from optimizer.code_reader import Code, Scopes, Source
+from optimizer.code_reader import Class, Code, Scopes, Source
 from optimizer.models import Setting
 
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*", re.ASCII)
@@ -35,25 +34,13 @@ class Settings:
         return [Setting(name=n, required=r) for n, r in sorted(self.required.items())]
 
 
-@dataclass
-class _Class:
-    source: Source
-    node: ast.ClassDef
-    scopes: Scopes
-    bases: list[str]
-
-
 def read_settings(code: Code) -> Settings:
     found = Settings()
-    classes = {}
     for source in code.sources:
         for node, scopes in code.visit(source):
             _environment(found, code, source, node, scopes)
-            if isinstance(node, ast.ClassDef):
-                classes[f"{source.module}.{node.name}"] = _Class(
-                    source, node, scopes, [code.origin(b, scopes) for b in node.bases])
-    for name in classes:
-        family = list(_family(classes, name))
+    for name in code.classes:
+        family = list(code.family(name))
         if any(_is_base_settings(base) for one in family for base in one.bases):
             _fields(found, code, family)
     return found
@@ -95,18 +82,7 @@ def _last(name: str) -> str:
     return name.rpartition(".")[2]
 
 
-def _family(classes: dict[str, _Class], name: str) -> Iterator[_Class]:
-    """A class and the app's own classes it is based on, nearest first."""
-    todo, seen = [name], set()
-    while todo:
-        name = todo.pop(0)
-        if name in classes and name not in seen:
-            seen.add(name)
-            yield classes[name]
-            todo.extend(classes[name].bases)
-
-
-def _fields(found: Settings, code: Code, family: list[_Class]) -> None:
+def _fields(found: Settings, code: Code, family: list[Class]) -> None:
     prefix = ""
     prefix_node, scopes = _option(family, "env_prefix")
     if prefix_node:
@@ -114,24 +90,25 @@ def _fields(found: Settings, code: Code, family: list[_Class]) -> None:
     exact, _ = _option(family, "case_sensitive")
     exact = isinstance(exact, ast.Constant) and exact.value is True
     for one in family:
+        scopes = (one.source.names,)
         for statement in one.node.body:
             name, value, annotation = _declared(statement)
             if not name or name.startswith("_") or name == "model_config":
                 continue
-            kinds = [_last(code.origin(n, one.scopes)) for n in ast.walk(annotation)
+            kinds = [_last(code.origin(n, scopes)) for n in ast.walk(annotation)
                      ] if annotation else []
             if "ClassVar" in kinds:
                 continue
             details = [n for part in (value, annotation) if part for n in ast.walk(part)
                        if isinstance(n, ast.Call)
-                       and _last(code.origin(n.func, one.scopes)) == "Field"]
+                       and _last(code.origin(n.func, scopes)) == "Field"]
             alias = _alias(details)
             if alias is not None:
-                name = code.text(alias, one.scopes)
+                name = code.text(alias, scopes)
             else:
                 name = None if prefix is None else prefix + name
                 name = name if exact or name is None else name.upper()
-            _add(found, code, (one.source.path, statement.lineno), one.scopes, name,
+            _add(found, code, (one.source.path, statement.lineno), scopes, name,
                  _default(value, details))
 
 
@@ -144,27 +121,28 @@ def _declared(node: ast.AST) -> tuple[str, ast.AST | None, ast.AST | None]:
     return "", None, None
 
 
-def _option(family: list[_Class], name: str) -> tuple[ast.AST | None, Scopes]:
+def _option(family: list[Class], name: str) -> tuple[ast.AST | None, Scopes]:
     """An option of the settings class: from the nearest class that sets it."""
     for one in family:
+        scopes = (one.source.names,)
         for keyword in one.node.keywords:
             if keyword.arg == name:
-                return keyword.value, one.scopes
+                return keyword.value, scopes
         for statement in one.node.body:
             target, value, _ = _declared(statement)
             if target == "model_config" and isinstance(value, ast.Call):
                 for keyword in value.keywords:
                     if keyword.arg == name:
-                        return keyword.value, one.scopes
+                        return keyword.value, scopes
             if target == "model_config" and isinstance(value, ast.Dict):
                 for key, option in zip(value.keys, value.values):
                     if isinstance(key, ast.Constant) and key.value == name:
-                        return option, one.scopes
+                        return option, scopes
             if isinstance(statement, ast.ClassDef) and statement.name == "Config":
                 for inner in statement.body:
                     target, value, _ = _declared(inner)
                     if target == name:
-                        return value, one.scopes
+                        return value, scopes
     return None, ()
 
 

@@ -1,16 +1,19 @@
 """What in an app's code would break on Azure Functions, one node at a time."""
 import ast
+import builtins
 import re
 from dataclasses import dataclass
 
-from optimizer.code_reader import (Code, Scopes, Source, assignments, is_joined,
-                                   plain_text)
+from optimizer.code_reader import (FUNCTIONS, Class, Code, Places, Scopes, Source, assignments,
+                                   called, is_joined, own_nodes, plain_text)
 
 # What the code does and why it matters, for a reader who may not program.
-THREAD = "starts a background thread, which stops when the request ends"
-TIMER = "starts a timer in the background, which stops when the request ends"
-PROCESS = "works with more than one process, and these stop when the request ends"
-PROGRAM = "starts another program beside the app, which stops when the request ends"
+THREAD = "starts a background thread, which may be stopped at any time after the request"
+TIMER = "starts a timer in the background, which may be stopped at any time after the request"
+PROCESS = "works with more than one process, which may be stopped at any time after the request"
+PROGRAM = ("starts another program beside the app, which may be stopped at any time after the "
+           "request")
+OTHER_PROGRAM = "runs another program, which must also be there on Azure Functions"
 SCHEDULER = "uses {} to run work in the background, which stops when no requests come in"
 WEBSOCKET = "keeps a connection open with WebSockets, which Azure Functions cannot do"
 HOOK = "runs code when the app starts or stops, which is not reliable on Azure Functions"
@@ -20,12 +23,15 @@ SQLITE_CODE = ("has code for SQLite, which keeps data in a file on the machine's
 WRITES = "writes files to the machine's disk, which Azure Functions does not keep"
 LOCAL_DATABASE = ("connects to a database or another program on the same machine (localhost), "
                   "which does not exist on Azure Functions")
+LOCAL_SERVICE = ("uses an address on its own machine (localhost), where Azure Functions has no "
+                 "other program")
 MEMORY = ("keeps data in the variable {}, which is lost when the app stops and which every copy "
           "of the app has for itself")
 AFTERWARDS = "goes on working after the answer was sent, which Azure Functions may stop halfway"
 LOADED = "loads code in a way that this check cannot follow, so that code could not be checked"
 SETTINGS_LIBRARY = "reads settings with {}, so their names are missing from the list of settings"
 
+FASTAPI = {"fastapi.FastAPI", "fastapi.applications.FastAPI"}
 USES = {
     "threading.Thread": THREAD, "_thread.start_new_thread": THREAD, "threading.Timer": TIMER,
     "concurrent.futures.ProcessPoolExecutor": PROCESS,
@@ -52,6 +58,9 @@ MAY_USE = {
     "asyncio.get_event_loop.().create_task": AFTERWARDS,
     "asyncio.get_running_loop.().create_task": AFTERWARDS,
     "__import__": LOADED,
+    "subprocess.run": OTHER_PROGRAM, "subprocess.call": OTHER_PROGRAM,
+    "subprocess.check_call": OTHER_PROGRAM, "subprocess.check_output": OTHER_PROGRAM,
+    "subprocess.getoutput": OTHER_PROGRAM, "os.system": OTHER_PROGRAM, "os.popen": OTHER_PROGRAM,
 }
 SCHEDULERS = {"apscheduler", "schedule", "celery", "rq", "dramatiq", "huey", "rocketry", "arq",
               "taskiq", "aiocron"}
@@ -68,9 +77,21 @@ DATABASE_URL = re.compile(
     r"\s*(postgres|postgresql|mysql|mariadb|mssql|oracle|mongodb|rediss?|amqps?|cockroachdb"
     r"|clickhouse|memcached|neo4j|bolt|cassandra|couchdb|influxdb|nats|kafka)(\+\w+)*://"
     rf"(([^/]*[@,])?{HERE}|/[\w{{])")                    # `:///` is this machine as well
+LOCAL_ADDRESS = re.compile(rf"[a-z][\w+.-]*://([^/]*[@,])?{HERE}")
+# These get a text with localhost for another reason than to connect to it.
+NOT_CONNECTED = ("uvicorn.", "hypercorn.", "fastapi.", "starlette.", "pydantic.", "typer.",
+                 "click.", "ipaddress.", "decouple.", "environs.", "dynaconf.")
+NO_CONNECTION = {"append", "add", "insert", "extend", "remove", "discard", "index", "count",
+                 "startswith", "endswith", "replace", "removeprefix", "removesuffix", "split",
+                 "join", "find", "get", "setdefault", "pop", "debug", "info", "warning", "error"}
 DATABASE_TEXT = re.compile(rf"\b(host|server)\s*=\s*'?{HERE}", re.IGNORECASE)
 OPENS = {"open", "io.open", "aiofiles.open", "codecs.open", "gzip.open", "bz2.open", "lzma.open"}
 WRITE_MODE = re.compile(r"(?=.*[wax+])[rwaxbtU+]{1,4}([:|]\w*)?")
+# They write a file when they get a path, and not when they get something in memory.
+SAVES = {"to_csv", "to_excel", "to_json", "to_parquet", "save", "savefig", "imwrite",
+         "ExcelWriter"}
+PATH_OPTIONS = {"path", "path_or_buf", "excel_writer", "fname", "fp", "filename"}
+PATHS = {"pathlib.Path", "pathlib.PurePath", "os.path.join"}
 
 CONTAINERS = {"dict", "list", "set", "collections.defaultdict", "collections.OrderedDict",
               "collections.deque", "collections.Counter", "cachetools.TTLCache",
@@ -84,9 +105,6 @@ CHANGES = {"append", "appendleft", "extend", "extendleft", "insert", "remove", "
 LIST_CHANGES = {"heapq.heappush", "heapq.heappop", "heapq.heapify", "bisect.insort",
                 "random.shuffle"}
 
-Place = tuple[str, int | None, str]          # path, line, what
-Places = tuple[list[Place], list[Place]]     # blockers and warnings
-
 
 @dataclass
 class _View:
@@ -94,6 +112,7 @@ class _View:
     code: Code
     source: Source
     scopes: Scopes
+    app: str                                 # the full name of the FastAPI app
 
     def name(self, node: ast.AST) -> str:
         return self.code.origin(node, self.scopes)
@@ -101,40 +120,47 @@ class _View:
     def library(self, node: ast.AST) -> str:
         """Like `name`, but "" for the app's own code, even under a library's name."""
         name = self.name(node)
-        return "" if self.code.is_local(name) else name
+        return "" if name.startswith("<") or self.code.is_local(name) else name
 
     def text(self, node: ast.AST | None) -> str | None:
         return self.code.text(node, self.scopes)
 
 
-def check_code(code: Code, defaults: set[int]) -> Places:
+def check_code(code: Code, defaults: set[int], app: str) -> Places:
     """`defaults`: the nodes inside the default of a setting. An address there can be
     changed without changing the code, so it is a warning and not a blocker."""
     blockers, warnings, changes = [], [], {}
     kept = _kept_in_memory(code)
     for source in code.sources:
+        has_fastapi = {*FASTAPI, "fastapi"} & set(source.names.values())
         no_text = set()                      # descriptions, and parts of a longer text
+        at_start = set()                     # what runs once, in a function that makes the app
         for node, scopes in code.visit(source):
-            view = _View(code, source, scopes)
+            view = _View(code, source, scopes, app)
             if isinstance(node, ast.Expr):
                 no_text.add(id(node.value))
             elif isinstance(node, ast.JoinedStr):
                 no_text.update(id(part) for part in node.values)
             elif is_joined(node):
                 no_text.update((id(node.left), id(node.right)))
-            text = None if id(node) in no_text else plain_text(node)
+            elif has_fastapi and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                own = list(own_nodes(node.body, stop=FUNCTIONS))
+                if any(isinstance(n, ast.Call) and view.name(n.func) in FASTAPI for n in own):
+                    at_start.update(map(id, own))
+            is_text = isinstance(node, (ast.Constant, ast.JoinedStr)) or is_joined(node)
+            text = view.text(node) if is_text and id(node) not in no_text else None
             found = [_use(node, view), _method(node), _writes(node, view), _library(node, view)]
             if text and text.startswith("sqlite"):
                 # An address of a database, or only a question such as `kind == "sqlite"`.
                 found.append(SQLITE if ":" in text.split("/")[0] else SQLITE_CODE)
+            doubtful = [_doubtful(node, view)]
             if id(node) not in defaults:
-                found.append(_local_database(node, text, view))
+                found.append(_local_database(node, text, view, defaults))
+                doubtful.append(_local_service(node, view, defaults))
             line = getattr(node, "lineno", None)
             blockers += [(source.path, line, what) for what in found if what]
-            what = _doubtful(node, view)
-            if what:
-                warnings.append((source.path, line, what))
-            changed = _changed(node, view, kept)
+            warnings += [(source.path, line, what) for what in doubtful if what]
+            changed = None if id(node) in at_start else _changed(node, view, kept)
             if changed:
                 changes.setdefault(changed, []).append((source.path, line))
     for name, places in changes.items():     # once for each variable
@@ -152,7 +178,7 @@ def _use(node: ast.AST, view: _View) -> str | None:
     if not _is_use(node):
         return None
     name = view.library(node)
-    if name.startswith("multiprocessing."):
+    if name.startswith("multiprocessing.") and name != "multiprocessing.cpu_count":
         return PROCESS
     return USES.get(name)
 
@@ -191,6 +217,9 @@ def _libraries(node: ast.AST, view: _View) -> list[str]:
 
 
 def _writes(node: ast.AST, view: _View) -> str | None:
+    if isinstance(node, ast.Dict):           # a log file, in a configuration for dictConfig
+        keys = {plain_text(key) for key in node.keys}
+        return WRITES if "filename" in keys and keys & {"class", "()"} else None
     if not isinstance(node, ast.Call):
         return None
     method = node.func.attr if isinstance(node.func, ast.Attribute) else ""
@@ -202,23 +231,71 @@ def _writes(node: ast.AST, view: _View) -> str | None:
         modes = [view.text(mode) or "w" for mode in given or node.args[1:2]]
     elif method == "open":                   # Path.open(mode), but also zip.open(name, mode)
         modes = [view.text(mode) or "" for mode in given or node.args[:2]]
+    elif view.library(node.func) == "logging.basicConfig":
+        return WRITES if any(k.arg == "filename" and not _is_none(k.value)
+                             for k in node.keywords) else None
+    elif called(node) in SAVES and (method or view.library(node.func)):
+        return WRITES if _gets_path(node, view) else None
     else:
         return None
     return WRITES if any(WRITE_MODE.fullmatch(mode) for mode in modes) else None
 
 
-def _local_database(node: ast.AST, text: str | None, view: _View) -> str | None:
+def _is_none(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and node.value is None
+
+
+def _gets_path(call: ast.Call, view: _View) -> bool:
+    def is_path(node: ast.AST) -> bool:
+        text = view.text(node)
+        if text is not None:
+            return "://" not in text         # s3://... is no disk
+        return (isinstance(node, ast.JoinedStr)
+                or isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)
+                or isinstance(node, ast.Call) and view.library(node.func) in PATHS)
+
+    given = call.args[:1] + [k.value for k in call.keywords if k.arg in PATH_OPTIONS]
+    # torch.save(model, "model.pt"), but not image.save(buffer, "PNG")
+    given += [a for a in call.args[1:2] if re.search(r"[./]", view.text(a) or "")]
+    return any(is_path(node) for node in given)
+
+
+def _local_database(node: ast.AST, text: str | None, view: _View, defaults: set[int]
+                    ) -> str | None:
     if text and (DATABASE_URL.match(text) or DATABASE_TEXT.search(text)):
         return LOCAL_DATABASE
     hosts = []
     # The address on which uvicorn listens is not one that the app connects to.
     if isinstance(node, ast.Call) and not view.name(node.func).startswith("uvicorn."):
         hosts = [k.value for k in node.keywords if k.arg in ("host", "hostname")]
+        hosts += node.args if _may_connect(node, view) else []
     elif isinstance(node, ast.Dict):
         hosts = [value for key, value in zip(node.keys, node.values)
                  if plain_text(key) in ("host", "hostname")]
-    here = any(re.fullmatch(HERE + r"(:\d+)?", view.text(host) or "") for host in hosts)
+    here = any(re.fullmatch(HERE + r"(:\d+)?", view.text(host) or "") for host in hosts
+               if id(host) not in defaults)
     return LOCAL_DATABASE if here else None
+
+
+def _local_service(node: ast.AST, view: _View, defaults: set[int]) -> str | None:
+    """A web address on this machine that a call gets or a name stands for. In a list it is
+    usually one of the pages that may call the app."""
+    given = []
+    if isinstance(node, (ast.Assign, ast.AnnAssign)):
+        given = [node.value]
+    elif isinstance(node, ast.Call) and _may_connect(node, view):
+        given = [*node.args, *(k.value for k in node.keywords if "origin" not in (k.arg or ""))]
+    texts = [view.text(value) or "" for value in given if value and id(value) not in defaults]
+    return LOCAL_SERVICE if any(LOCAL_ADDRESS.match(text) and not DATABASE_URL.match(text)
+                                for text in texts) else None
+
+
+def _may_connect(call: ast.Call, view: _View) -> bool:
+    name = view.name(call.func)
+    # env("DB_HOST", "localhost") reads a setting that has a default.
+    setting = len(call.args) > 1 and (view.text(call.args[0]) or "").isupper()
+    return not (setting or name.startswith(NOT_CONNECTED) or called(call) in NO_CONNECTION
+                or hasattr(builtins, name))
 
 
 def _doubtful(node: ast.AST, view: _View) -> str | None:
@@ -238,16 +315,59 @@ def _doubtful(node: ast.AST, view: _View) -> str | None:
 # Data that the app keeps in memory between two requests
 
 def _kept_in_memory(code: Code) -> set[str]:
-    """The dicts, lists and sets of all modules, each with its full name."""
+    """What outlives a request, each with its full name: the dicts, lists and sets of the
+    modules, those and the numbers of the classes, and the same in an object that a module
+    makes."""
     kept = set()
     for source in code.sources:
-        view = _View(code, source, (source.names,))
+        view = _View(code, source, (source.names,), "")
         kept |= {f"{source.module}.{target.id}" for target, value in assignments(source.tree)
                  if _is_container(value, view)}
+    for one in code.classes.values():
+        kept |= {f"{one.name}.{name}" for name in _class_data(one, code)}
+    for name in code.instances:
+        family = list(code.family(name))
+        data = {attribute for one in family
+                for attribute in _class_data(one, code) | _object_data(one, code)}
+        kept |= {f"{one.name}.().{attribute}" for one in family for attribute in data}
     return kept
 
 
-def _is_container(value: ast.AST, view: _View) -> bool:
+def _class_data(one: Class, code: Code) -> set[str]:
+    view = _View(code, one.source, (one.source.names,), "")
+    return {target.id for target, value in assignments(one.node) if _is_data(value, view)}
+
+
+def _object_data(one: Class, code: Code) -> set[str]:
+    """What `__init__` starts as a container or a number: `self.items = {}`."""
+    view, data = _View(code, one.source, (one.source.names,), ""), set()
+    for function in one.node.body:
+        if isinstance(function, ast.FunctionDef) and function.name == "__init__":
+            this = [a.arg for a in function.args.args[:1]]
+            for node in own_nodes(function.body):
+                if isinstance(node, (ast.Assign, ast.AnnAssign)) and _is_data(node.value, view):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    data |= {t.attr for t in targets if isinstance(t, ast.Attribute)
+                             and getattr(t.value, "id", None) in this}
+    return data
+
+
+def _is_data(value: ast.AST | None, view: _View) -> bool:
+    number = isinstance(value, ast.Constant) and type(value.value) in (int, float)
+    return number or _is_container(value, view)
+
+
+def _in_app_state(node: ast.AST, view: _View) -> str | None:
+    """The full name of `app.state.x`, also when it is reached through `request.app`. What
+    is in `request.state` lives as long as one request."""
+    if not isinstance(node, ast.Attribute):
+        return None
+    owner = view.name(node.value)
+    is_state = owner == f"{view.app}.state" or owner.endswith(".app.state")
+    return f"{view.app}.state.{node.attr}" if is_state else None
+
+
+def _is_container(value: ast.AST | None, view: _View) -> bool:
     if isinstance(value, ast.BinOp):         # [0] * 10
         return isinstance(value.left, CONTAINER_NODES) or isinstance(value.right, CONTAINER_NODES)
     return isinstance(value, CONTAINER_NODES) or (
@@ -277,6 +397,8 @@ def _changed(node: ast.AST, view: _View, kept: set[str]) -> str | None:
         name = view.name(node)
         if name in kept:
             return name
+        if _in_app_state(node, view):
+            return _in_app_state(node, view)
         if isinstance(node, (ast.Subscript, ast.Attribute)):
             node = node.value
         elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
