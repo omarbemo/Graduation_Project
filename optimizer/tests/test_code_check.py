@@ -282,6 +282,27 @@ def test_a_blocker_without_a_usable_reason_is_not_taken_back(repo):
     assert not result.clear and "counts only when" in llm.seen[1][-1].content
 
 
+@pytest.mark.parametrize("refused", [
+    blocked("def slow():\n    time.sleep(300)"),          # two lines at once
+    blocked("time.sleep(...)"), blocked(""), blocked(path="./main.py")])
+def test_a_blocker_that_was_refused_is_not_taken_back(repo, refused):
+    """It was sent back because of its quote or path, and an empty list does not answer that."""
+    result, llm = check(repo, refused, CLEAR)
+    assert (result.clear, result.blockers, result.calls) == (False, [], 2)
+    assert result.problem.startswith(NOT_CHECKED) and "after a correction" in result.problem
+    result, _ = check(repo, refused, blocked())
+    assert [f.line for f in result.blockers] == [7] and result.problem == ""
+    bare = json.dumps(json.loads(refused)["final"])
+    result, llm = check(repo, f"<think>{bare}</think>{CLEAR}", CLEAR)
+    assert not result.clear and "counts only when" in llm.seen[1][-1].content
+
+
+def test_the_shape_repeated_in_its_thoughts_is_no_blocker(repo):
+    thought = f"<think>The shape is {code_check.SHAPE}</think>{CLEAR}"
+    result, _ = check(repo, thought, CLEAR)
+    assert result.clear and result.calls == 2
+
+
 def test_the_same_answer_twice_is_one_answer(repo):
     result, llm = check(repo, f"{blocked()}\nSo:\n```json\n{blocked()}\n```")
     assert [f.line for f in result.blockers] == [7] and len(llm.seen) == 1

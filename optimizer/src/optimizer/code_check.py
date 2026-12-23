@@ -144,14 +144,16 @@ def check_code(item: ReviewItem, scan: AppScan, llm: BaseChatModel) -> CodeCheck
 class _Named:
     """The blockers in all replies so far. None is lost because of what else a reply says."""
     blockers: list[Finding] = field(default_factory=list)
-    unexplained: set[tuple[str, int]] = field(default_factory=set)   # without a usable reason
+    # The lines without a usable reason; None stands for a quote or path that was not found,
+    # which no later answer can be matched with.
+    unexplained: set[tuple[str, int] | None] = field(default_factory=set)
 
-    def add(self, found: list[tuple[Finding, str]]) -> None:
+    def add(self, found: list[tuple[Finding | None, str]]) -> None:
         """`found`: those of one reply, each with what is wrong with it. For the same line
         the words of the later reply count."""
         usable = [blocker for blocker, problem in found if not problem]
         lines = {(blocker.path, blocker.line) for blocker in usable}
-        self.unexplained |= {(b.path, b.line) for b, problem in found if problem}
+        self.unexplained |= {b and (b.path, b.line) for b, problem in found if problem}
         self.unexplained -= lines
         self.blockers = [b for b in self.blockers if (b.path, b.line) not in lines]
         self.blockers += [b for n, b in enumerate(usable) if b not in usable[:n]]
@@ -255,9 +257,9 @@ def _problems(item: ReviewItem, answer: _Answer, files: dict[str, list[str]],
 
 
 def _named(item: ReviewItem, reply: str, files: dict[str, list[str]],
-           hide: Hide) -> list[tuple[Finding, str]]:
-    """Every blocker in a reply that names a real line, wherever it stands: also in an
-    answer that was cut off, without the "final" around it, or in the model's thoughts."""
+           hide: Hide) -> list[tuple[Finding | None, str]]:
+    """Every blocker in a reply, wherever it stands: also in an answer that was cut off,
+    without the "final" around it, or in the model's thoughts."""
     decoder, found, place = json.JSONDecoder(), [], 0
     while (start := reply.find("{", place)) >= 0:
         try:
@@ -265,8 +267,10 @@ def _named(item: ReviewItem, reply: str, files: dict[str, list[str]],
         except (ValueError, RecursionError):
             place = start + 1
             continue
-        found += [_locate(item, blocker, files, hide) for blocker in _blockers_in(value)]
-    return [(blocker, problem) for blocker, problem in found if blocker]
+        # The model can repeat the shape of the answer while it thinks.
+        found += [_locate(item, blocker, files, hide) for blocker in _blockers_in(value)
+                  if blocker.quote != "..."]
+    return found
 
 
 def _blockers_in(value: object) -> list[_Blocker]:
