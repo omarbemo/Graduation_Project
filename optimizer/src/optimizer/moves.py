@@ -9,6 +9,8 @@ import posixpath
 import re
 import tempfile
 from contextlib import suppress
+from copy import deepcopy
+from itertools import count
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -33,6 +35,28 @@ def app_name(name: str) -> str:
     if not words[:1].isalpha():
         words = f"app-{words}" if words else "app"
     return words[:LONGEST_NAME - len(SUFFIX)].rstrip("-") + SUFFIX
+
+
+def free_name(name: str, taken: set[str]) -> str:
+    """This Function app name, with -2, -3 and so on behind it when it is taken."""
+    stem, free = name.removesuffix(SUFFIX), name
+    for number in count(2):
+        if free not in taken:
+            return free
+        end = f"{SUFFIX}-{number}"
+        free = stem[:LONGEST_NAME - len(end)].rstrip("-") + end
+
+
+def renamed(move: Move, name: str) -> Move:
+    """The same move to an app with this name, wherever the move says it."""
+    plan = deepcopy(move.plan)
+    plan["target"] = name
+    for step in plan["steps"]:
+        if "app" in step["parameters"]:
+            step["parameters"]["app"] = name
+    return move.model_copy(update={
+        "name": name, "plan": plan,
+        "configuration": {**move.configuration, "resourceName": name}})
 
 
 def build_move(item: ReviewItem, option: Option, scan: AppScan) -> Move:

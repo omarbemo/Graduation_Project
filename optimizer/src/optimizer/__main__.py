@@ -5,12 +5,12 @@ Every setup problem is found before the first model call. It ends, like a file t
 cannot be written, with exit code 2 and a message that says what is wrong.
 """
 import argparse
+import os
 import re
 import shutil
 import sys
 import tempfile
 import unicodedata
-from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
@@ -23,15 +23,20 @@ from optimizer.code_files import find_files
 from optimizer.code_scan import scan_app, scan_triggers
 from optimizer.decision import printable
 from optimizer.evaluate import check_names, load_examples, measure
+from optimizer.function_inputs import SITE_TYPE
 from optimizer.graph import Deps, review_all
 from optimizer.inputs import load_request
 from optimizer.knowledge import (download, home, load_docs, load_sources, open_index,
                                  search_for)
-from optimizer.models import ReviewItem, ReviewResult, RunResult
+from optimizer.models import Option, ReviewItem, ReviewResult, RunResult
+from optimizer.moves import free_name, renamed, write_move
 from optimizer.prices import function_prices, vm_hourly
+from optimizer.readings import same
 from optimizer.report import write_json, write_pdf
+from optimizer.waiting import WaitingModel
 
 PROVIDERS = ("groq", "nvidia", "ollama")
+MOVES = "moves"         # the folder in --out with one folder for each move
 
 
 class CommandError(Exception):
@@ -56,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m optimizer",
-                                     description="Right-sizing advice for Azure VMs")
+                                     description="Cost advice for Azure VMs and Function apps")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("docs", help="download the guidance pages and build the index")
     run = commands.add_parser("run", help="review the resources of a file")
@@ -67,7 +72,7 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
                           help="how many times to review them all")
     for command in (run, measured):
         command.add_argument("--out", type=Path, required=True,
-                             help="folder for report.pdf and results.json")
+                             help="folder for report.pdf, results.json and moves/")
         command.add_argument("--llm", choices=PROVIDERS, required=True)
         command.add_argument("--model", help="instead of the provider's default model")
     return parser.parse_args(argv)
@@ -116,25 +121,45 @@ def _evaluate(args: argparse.Namespace) -> None:
 
 
 def _write_files(run: RunResult, out: Path) -> None:
-    results, report = out / "results.json", out / "report.pdf"
-    _write(write_json, run, results)
-    _write(write_pdf, run, report, done=f"; results.json was written to {results}")
-    print(f"Written: {report} and {results}")
+    run = _with_own_names(run)
+    files = [(write_json, run, "results.json"), (write_pdf, run, "report.pdf")]
+    files += [(write_move, r.move, f"{MOVES}/{r.move.name}") for r in run.results if r.move]
+    written = []
+    for write, what, name in files:
+        try:
+            write(what, out / name)
+        except OSError as error:
+            done = (f"; {_listed(written)} {'was' if len(written) == 1 else 'were'} "
+                    f"written to {out}" if written else "")
+            raise CommandError(
+                f"could not write {out / name}: {error.strerror or error}{done}") from error
+        written.append(name)
+    print(f"Written to {out}: {_listed(written)}")
 
 
-def _write(write: Callable[[RunResult, Path], None], run: RunResult, path: Path,
-           done: str = "") -> None:
-    try:
-        write(run, path)
-    except OSError as error:
-        raise CommandError(f"could not write {path}: {error.strerror or error}{done}") from error
+def _listed(names: list[str]) -> str:
+    return " and ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
+
+
+def _with_own_names(run: RunResult) -> RunResult:
+    """No two moves share a name, and none has that of an app that is there already.
+    Done before anything is written, so that every file names the same app."""
+    taken = {r.item.name.lower() for r in run.results if same(r.item.type, SITE_TYPE)}
+    results = []
+    for result in run.results:
+        if result.move:
+            name = free_name(result.move.name, taken)
+            taken.add(name)
+            result = result.model_copy(update={"move": renamed(result.move, name)})
+        results.append(result)
+    return run.model_copy(update={"results": results})
 
 
 # --- the setup ---
 
 def _prepare(args: argparse.Namespace, items: list[ReviewItem]) -> Deps:
     """Everything a review needs, each checked before the first model call."""
-    _output_folder(args.out)
+    _output_folder(args.out, items)
     llm = _model(args.llm, args.model)
     index = _index()
     _check_prices(items)
@@ -156,7 +181,14 @@ def _input(path: Path) -> list[ReviewItem]:
         raise CommandError(f"cannot use the input file: {message}") from error
 
 
-def _output_folder(out: Path) -> None:
+def _output_folder(out: Path, items: list[ReviewItem]) -> None:
+    if any(_is_inside(out, item.repo_path) for item in items if item.repo_path):
+        raise CommandError(f"the --out folder {out} is inside a repository that is reviewed, "
+                           "and nothing may be added to that code; give another one")
+    moves = out / MOVES
+    if os.path.lexists(moves):
+        raise CommandError(f"{moves} is there already, probably from an earlier run, and the "
+                           "files of two runs must not mix; give another --out folder")
     try:
         out.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryFile(dir=out):       # an existing folder can be read-only
@@ -166,9 +198,16 @@ def _output_folder(out: Path) -> None:
                            "give another one") from error
 
 
+def _is_inside(out: Path, repo: Path) -> bool:
+    """Compares the folders on the disk, as one folder can be written in several ways."""
+    out = out.resolve()
+    return repo.exists() and any(folder.exists() and folder.samefile(repo)
+                                 for folder in (out, *out.parents))
+
+
 def _model(kind: str, model: str | None) -> BaseChatModel:
     try:
-        return make_llm(kind, model)
+        return WaitingModel(inner=make_llm(kind, model))
     except SystemExit as error:         # a missing key; the text says where to put it
         raise CommandError(str(error)) from error
     except ImportError as error:
@@ -200,18 +239,24 @@ def _index() -> DocIndex:
 
 
 def _check_prices(items: list[ReviewItem]) -> None:
-    """One price call, so that an unreachable price service stops the run early."""
-    item = next((i for i in items if i.load), None)
-    if item is None:
-        return
-    try:
-        vm_hourly(item.vm_size, item.region,
-                  item.windows and not item.own_windows_license, item.currency)
-    except requests.RequestException as error:
-        raise CommandError(f"cannot get prices from prices.azure.com ({error}); "
-                           "check the network and run again") from error
-    except LookupError:
-        pass        # no price for this size in this region; the VM's review says so
+    """One price call for each kind of resource, so that an unreachable price service
+    stops the run early."""
+    vm = next((i for i in items if i.load), None)
+    app = next((i for i in items if i.function_load), None)
+    calls = []
+    if vm:
+        calls.append(partial(vm_hourly, vm.vm_size, vm.region,
+                             vm.windows and not vm.own_windows_license, vm.currency))
+    if app:
+        calls.append(partial(function_prices, app.region, app.currency))
+    for call in calls:
+        try:
+            call()
+        except requests.RequestException as error:
+            raise CommandError(f"cannot get prices from prices.azure.com ({error}); "
+                               "check the network and run again") from error
+        except LookupError:
+            pass        # no price for this in this region; the review says so
 
 
 # --- what is shown ---
@@ -228,10 +273,20 @@ def _line(result: ReviewResult, currency: str) -> str:
     if not chosen or chosen.action == "keep":
         return line
     today = next(o.target for o in result.options if o.id == "keep")
-    said = "saves" if chosen.saving >= 0 else "costs"
-    more = "" if chosen.saving >= 0 else " more"
-    return (f"{line}, {today} to {chosen.target}, "
-            f"{said} {abs(chosen.saving):.2f} {currency}{more} a month")
+    change = f"{today} {'' if chosen.action == 'shutdown' else 'to '}{chosen.target}"
+    return f"{line}, {change}, {_money(chosen, currency)}"
+
+
+def _money(option: Option, currency: str) -> str:
+    """What a change does to the bill: both ends when that depends on the use."""
+    worst = option.saving
+    best = worst if option.best_saving is None else option.best_saving
+    if worst < 0 < best:
+        return (f"costs up to {-worst:.2f} {currency} more or saves up to {best:.2f} "
+                f"{currency} a month")
+    ends = dict.fromkeys(f"{abs(saving):.2f}" for saving in sorted((worst, best), key=abs))
+    figures = f"{' to '.join(ends)} {currency}"
+    return f"saves {figures} a month" if worst >= 0 else f"costs {figures} more a month"
 
 
 if __name__ == "__main__":

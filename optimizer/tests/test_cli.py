@@ -1,15 +1,18 @@
 """The command, with the model, the index, the prices and the pages replaced."""
+import errno
 import json
 import shutil
 from pathlib import Path
 
+import pymupdf
 import pytest
 import requests
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
 import optimizer.__main__ as cli
 import optimizer.evaluate as evaluate
-from builders import Scripted, function_payload, metric, vm_payload, window
+import optimizer.waiting as waiting
+from builders import VM_ID, Scripted, function_payload, metric, vm_payload, window
 from code_samples import APP, repo      # noqa: F401 (`repo` is a fixture)
 from mini_rag.doc_index import Passage
 from optimizer.calculator import vm_options
@@ -17,6 +20,8 @@ from optimizer.code_files import find_files
 from optimizer.decision import start_messages
 from optimizer.inputs import load_request
 from optimizer.knowledge import load_sources
+from optimizer.models import Option
+from optimizer.moves import write_move
 from optimizer.prices import FunctionPrices, NoPrice
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
@@ -146,22 +151,126 @@ def result_of(world):
     return result
 
 
-def test_a_vm_whose_app_can_move_goes_through_the_command(world, repo):
+MOVE = choose("functions:flex-512", "migrate")
+CLEAR = '{"final": {"blockers": []}}'
+
+
+def movable(repo, *names) -> dict:
+    """A payload with one VM per name, whose app can move to Azure Functions."""
     repo({"requirements.txt": "fastapi\n", "main.py": APP})
-    payload = vm_payload(repoPath=str(repo.path))
-    payload["metrics"] = [window([metric("Percentage CPU", avg=2, p95=4, max=6),
-                                  metric("Available Memory Percentage", min=74)])]
-    world.llm = Scripted(responses=[choose("functions:flex-512", "migrate"),
-                                    '{"final": {"blockers": []}}'])
-    assert world.run(world.input(payload)) == 0
+    load = [metric("Percentage CPU", avg=2, p95=4, max=6),
+            metric("Available Memory Percentage", min=74)]
+    payload = {"resources": [], "metrics": [], "costs": []}
+    for number, name in enumerate(names or ["web-vm-01"], 1):
+        identity = {"id": f"vm-{number}", "azureResourceId": f"{VM_ID}-{number}"}
+        one = vm_payload(name=name, repoPath=str(repo.path), **identity)
+        payload["resources"] += one["resources"]
+        payload["metrics"].append({**window(load), "resourceId": identity["id"],
+                                   "azureResourceId": identity["azureResourceId"]})
+    return payload
+
+
+def moves_of(world) -> list[str]:
+    return sorted(p.name for p in (world.tmp / "out" / "moves").iterdir())
+
+
+def test_a_vm_whose_app_can_move_goes_through_the_command(world, capsys, repo):
+    world.llm = Scripted(responses=[MOVE, CLEAR])
+    assert world.run(world.input(movable(repo))) == 0
     result = result_of(world)
     assert result["outcome"] == "migrate" and result["code_checked"]
     assert result["scan"]["entry"] == "main.py" and result["move"]["name"] == "web-vm-01-func"
     assert ("eastus", "USD") in world.priced
+    shown = capsys.readouterr().out
+    # The cost depends on use, so both ends are said: 140.16 today, 32.52 or 0 after it.
+    assert ("web-vm-01: migrate, Standard_D4s_v5 to Azure Functions (Flex Consumption, "
+            "512 MB), saves 107.64 to 140.16 USD a month\n") in shown
+    assert "Written to " in shown and "moves/web-vm-01-func" in shown
+    assert moves_of(world) == ["web-vm-01-func"]
+    folder = world.tmp / "out" / "moves" / "web-vm-01-func"
+    assert (folder / "code_changes" / "function_app.py").is_file()
+
+
+def test_the_results_name_the_files_of_a_move_but_not_their_text(world, repo):
+    world.llm = Scripted(responses=[MOVE, CLEAR])
+    assert world.run(world.input(movable(repo))) == 0
+    result = result_of(world)
+    move, folder = result["move"], world.tmp / "out" / "moves" / "web-vm-01-func"
+    assert move["files"] == ["function_app.py", "host.json", "requirements.txt"]
+    assert move["configuration"] == json.loads(
+        (folder / "required_configuration.json").read_text())
+    assert move["plan"] == json.loads((folder / "execution_plan.json").read_text())
+    assert "AsgiFunctionApp" not in (world.tmp / "out" / "results.json").read_text()
+    assert "digests" not in result["scan"]
+
+
+@pytest.mark.parametrize("names, folders", [
+    (["../x"], ["x-func"]),
+    ([".."], ["app-func"]),
+    (["web vm/01", "Web.VM.01", "web-vm-01-func"],
+     ["web-vm-01-func", "web-vm-01-func-2", "web-vm-01-func-3"]),
+    (["a" * 80, "a" * 90], ["a" * 55 + "-func", "a" * 53 + "-func-2"])])
+def test_every_move_gets_its_own_folder_inside_out(world, repo, names, folders):
+    payload = movable(repo, *names)
+    before = {p.name for p in world.tmp.iterdir()}
+    world.llm = Scripted(responses=[MOVE, CLEAR] * len(names))
+    assert world.run(world.input(payload)) == 0
+    assert moves_of(world) == sorted(folders)
+    assert {p.name for p in world.tmp.iterdir()} == before | {"out", "vms.json"}
+    results = json.loads((world.tmp / "out" / "results.json").read_text())["results"]
+    for result, name in zip(results, folders):
+        assert len(name) <= 60
+        [app] = [s["parameters"]["app"] for s in result["move"]["plan"]["steps"]
+                 if s["id"] == "PROVISION_FLEX_APP"]
+        assert (result["move"]["name"], result["move"]["plan"]["target"],
+                result["move"]["configuration"]["resourceName"], app) == (name,) * 4
+        saved = world.tmp / "out" / "moves" / name / "execution_plan.json"
+        assert json.loads(saved.read_text()) == result["move"]["plan"]
+
+
+def test_the_report_names_the_folder_that_was_written(world, repo):
+    world.llm = Scripted(responses=[MOVE, CLEAR] * 2)
+    assert world.run(world.input(movable(repo, "web-vm-01", "web.vm.01"))) == 0
+    with pymupdf.open(world.tmp / "out" / "report.pdf") as report:
+        text = " ".join("".join(page.get_text() for page in report).split())
+    assert "moves/web-vm-01-func/" in text and "moves/web-vm-01-func-2/" in text
+
+
+@pytest.mark.parametrize("name", ["web-vm-01-func", "Web-VM-01-Func"])
+def test_a_move_does_not_take_the_name_of_an_app_that_is_there(world, repo, name):
+    payload = movable(repo)
+    payload["resources"] += function_payload(name=name)["resources"]    # without data
+    world.llm = Scripted(responses=[MOVE, CLEAR])
+    assert world.run(world.input(payload)) == 0
+    assert moves_of(world) == ["web-vm-01-func-2"]
+
+
+def test_the_line_of_a_vm_that_is_turned_off(world, capsys):
+    payload = vm_payload()
+    payload["metrics"] = [window([metric("Percentage CPU", avg=0.1, p95=0.2, max=0.3),
+                                  metric("Available Memory Percentage", min=74),
+                                  metric("Network Out Total", p95=1000)])]
+    world.llm = Scripted(responses=[choose("shutdown", "shutdown")])
+    assert world.run(world.input(payload)) == 0
+    assert ("web-vm-01: shutdown, Standard_D4s_v5 turned off, saves 140.16 USD a month\n"
+            in capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("saving, best, said", [
+    (-10, 0, "costs 0.00 to 10.00 USD more a month"),
+    (-10, -4, "costs 4.00 to 10.00 USD more a month"),
+    (-10, 5, "costs up to 10.00 USD more or saves up to 5.00 USD a month"),
+    (-10, None, "costs 10.00 USD more a month"),
+    (5, 5, "saves 5.00 USD a month")])
+def test_what_a_change_does_to_the_bill(saving, best, said):
+    option = Option(id="memory:4096", action="modify", target="x", vcpus=2, memory_gib=4,
+                    monthly_cost=100 - saving, saving=saving, best_saving=best, expected={},
+                    limits={}, fits=True)
+    assert cli._money(option, "USD") == said
 
 
 @pytest.mark.parametrize("option_id, action, target, money", [
-    ("memory:512", "modify", "Flex Consumption, 512 MB", "saves 0.00"),
+    ("memory:512", "modify", "Flex Consumption, 512 MB", "saves 0.00 to 150.89"),
     ("vm:Standard_D4as_v5", "migrate", "Standard_D4as_v5", "saves 59.84")])
 def test_a_function_app_goes_through_the_command(world, capsys, repo, option_id, action,
                                                  target, money):
@@ -207,9 +316,10 @@ MISSING_RG = "ripgrep (rg) is not installed, so related files cannot be searched
 
 
 @pytest.mark.parametrize("repo, installed, said", [
-    (".", False, True), (".", True, False), (None, False, False)])
+    ("code", False, True), ("code", True, False), (None, False, False)])
 def test_missing_ripgrep_is_said_before_the_first_model_call(
         world, capsys, monkeypatch, repo, installed, said):
+    (world.tmp / "code").mkdir()
     said_by_then = []
 
     class Watching(Scripted):
@@ -247,6 +357,38 @@ def test_a_bad_input_message_hides_the_subscription(world, capsys):
 def test_the_output_folder_cannot_be_made(world, capsys):
     (world.tmp / "out").write_text("a file is in the way")
     assert "--out" in failed(world, capsys, world.run())
+
+
+def test_the_moves_of_an_earlier_run_stop_a_run(world, capsys):
+    old = world.tmp / "out" / "moves" / "web-vm-01-func" / "move.zip"
+    old.parent.mkdir(parents=True)
+    old.write_text("of an earlier run")
+    message = failed(world, capsys, world.run())
+    assert str(world.tmp / "out" / "moves") in message and "--out" in message
+    assert [p for p in (world.tmp / "out").rglob("*") if p.is_file()] == [old]
+    assert old.read_text() == "of an earlier run"
+
+
+def test_a_link_called_moves_stops_a_run_too(world, capsys):
+    (world.tmp / "out").mkdir()
+    (world.tmp / "out" / "moves").symlink_to(world.tmp / "nowhere")
+    assert "moves" in failed(world, capsys, world.run())
+
+
+@pytest.mark.parametrize("out", ["code", "code/new/out", "elsewhere/../code/out", "link/out"])
+def test_the_output_must_not_land_in_the_code_that_is_reviewed(world, capsys, out):
+    (world.tmp / "code").mkdir()
+    (world.tmp / "elsewhere").mkdir()
+    (world.tmp / "link").symlink_to(world.tmp / "code")
+    path = world.input(vm_payload(repoPath="code"))
+    message = failed(world, capsys, world.run(path, out))
+    assert "--out" in message and "repository" in message
+    assert list((world.tmp / "code").iterdir()) == []
+
+
+def test_the_output_may_be_beside_the_code(world):
+    (world.tmp / "code").mkdir()
+    assert world.run(world.input(vm_payload(repoPath="code")), "code-out") == 0
 
 
 def test_a_missing_key(world, capsys, monkeypatch):
@@ -306,6 +448,22 @@ def test_prices_cannot_be_reached(world, capsys, monkeypatch):
     assert "prices.azure.com" in message and "again" in message
 
 
+def test_function_prices_cannot_be_reached(world, capsys, monkeypatch):
+    def down(*args):
+        raise requests.ConnectionError("unreachable")
+    monkeypatch.setattr(cli, "function_prices", down)
+    message = failed(world, capsys, world.run(world.input(function_payload())))
+    assert "prices.azure.com" in message and "again" in message
+
+
+def test_a_region_without_function_prices_is_left_to_the_review(world, capsys, monkeypatch):
+    def none(*args):
+        raise NoPrice("no price")
+    monkeypatch.setattr(cli, "function_prices", none)
+    assert world.run(world.input(function_payload())) == 0
+    assert "orders-func: needs_review" in capsys.readouterr().out
+
+
 def test_a_size_without_a_price_is_left_to_the_review(world, capsys, monkeypatch):
     def none(*args):
         raise NoPrice("no price")
@@ -352,10 +510,67 @@ def test_a_file_that_cannot_be_written(world, capsys, name, written):
     assert world.run() == 2
     shown = capsys.readouterr()
     assert "web-vm-01: keep" in shown.out       # the answers are not lost
-    assert "Written:" not in shown.out
+    assert "Written" not in shown.out
     assert f"could not write {world.tmp / 'out' / name}: " in shown.err
     assert "directory" in shown.err and "Traceback" not in shown.err
     assert ("results.json was written" in shown.err) == written
+
+
+def test_a_move_that_cannot_be_written(world, capsys, monkeypatch, repo):
+    def full(move, folder):
+        if folder.name.endswith("-2"):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        write_move(move, folder)
+    monkeypatch.setattr(cli, "write_move", full)
+    world.llm = Scripted(responses=[MOVE, CLEAR] * 2)
+    assert world.run(world.input(movable(repo, "web-vm-01", "web.vm.01"))) == 2
+    shown = capsys.readouterr()
+    assert shown.out.count("migrate") == 2 and "Written" not in shown.out
+    out = world.tmp / "out"
+    assert (f"could not write {out / 'moves' / 'web-vm-01-func-2'}: No space left on device; "
+            f"results.json, report.pdf and moves/web-vm-01-func were written to {out}"
+            ) in shown.err
+    assert moves_of(world) == ["web-vm-01-func"]
+
+
+# --- an overloaded model service ---
+
+@pytest.fixture
+def slept(monkeypatch):
+    seconds = []
+    monkeypatch.setattr(waiting.time, "sleep", seconds.append)
+    return seconds
+
+
+class Overloaded(Scripted):
+    """Refuses once before each answer."""
+    refused: list = []
+
+    def _call(self, messages, *args, **kwargs):
+        if len(self.refused) <= len(self.seen):
+            self.refused.append(messages)
+            raise Exception("[503] Service temporarily overloaded, nvapi-secret")
+        return super()._call(messages, *args, **kwargs)
+
+
+def test_the_decision_and_the_code_check_wait_for_the_model(world, capsys, slept, repo):
+    world.llm = Overloaded(responses=[MOVE, CLEAR])
+    assert world.run(world.input(movable(repo))) == 0
+    result = result_of(world)
+    assert (result["outcome"], result["calls"]) == ("migrate", 2)     # not one per attempt
+    assert slept == [2, 2]
+    shown = capsys.readouterr()
+    assert "nvapi" not in shown.out + shown.err
+
+
+def test_the_file_search_waits_for_the_model(world, slept, repo):
+    repo({"main.tf": 'name = "web-vm-01"\n'})
+    world.llm = Overloaded(responses=[
+        choose("resize:Standard_D2s_v5", "modify"),
+        '{"final": [{"path": "main.tf", "reason": "names the VM"}]}'])
+    assert world.run(world.input(vm_payload(repoPath=str(repo.path)))) == 0
+    assert [f["why"] for f in result_of(world)["files"]["files"]] == ["names the VM"]
+    assert slept == [2, 2]
 
 
 # --- evaluate ---

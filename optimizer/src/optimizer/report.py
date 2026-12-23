@@ -38,7 +38,10 @@ GAP = Spacer(1, 10)
 def write_json(run: RunResult, path: Path) -> None:
     # The raw payload is the backend's own, and the path is on someone's computer.
     data = run.model_dump(mode="json", exclude={
-        "results": {"__all__": {"item": {"raw", "repo_path"}}}})
+        "results": {"__all__": {"item": {"raw", "repo_path"}, "scan": {"digests"}}}})
+    for result in data["results"]:
+        if result["move"]:              # their text is in the folder of the move
+            result["move"]["files"] = sorted(result["move"]["files"])
     Path(path).write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
