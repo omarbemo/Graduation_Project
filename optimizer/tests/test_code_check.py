@@ -303,6 +303,12 @@ def test_the_shape_repeated_in_its_thoughts_is_no_blocker(repo):
     assert result.clear and result.calls == 2
 
 
+def test_three_dots_with_a_real_reason_are_a_refused_blocker(repo):
+    """Only the shape itself is no blocker."""
+    result, _ = check(repo, blocked("..."), CLEAR)
+    assert not result.clear and result.problem.startswith(NOT_CHECKED)
+
+
 def test_the_same_answer_twice_is_one_answer(repo):
     result, llm = check(repo, f"{blocked()}\nSo:\n```json\n{blocked()}\n```")
     assert [f.line for f in result.blockers] == [7] and len(llm.seen) == 1

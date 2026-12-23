@@ -269,7 +269,7 @@ def _named(item: ReviewItem, reply: str, files: dict[str, list[str]],
             continue
         # The model can repeat the shape of the answer while it thinks.
         found += [_locate(item, blocker, files, hide) for blocker in _blockers_in(value)
-                  if blocker.quote != "..."]
+                  if (blocker.quote, blocker.why) != ("...", "...")]
     return found
 
 
