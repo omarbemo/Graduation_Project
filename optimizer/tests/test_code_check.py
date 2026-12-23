@@ -52,10 +52,18 @@ def test_the_model_gets_each_file_with_line_numbers(repo):
 
 @pytest.mark.parametrize("asked", [
     "230 seconds", "after the answer", "store.items", "Depends", "app.state", "on the disk",
-    "port", "beside", 'os.getenv("DB_HOST") or "localhost"'])
+    "port", "beside", "no setting can change"])
 def test_the_question_names_what_a_scan_can_miss(repo, asked):
     _, llm = check(repo, CLEAR)
     assert asked in llm.seen[0][0].content
+
+
+def test_the_question_says_that_the_default_of_a_setting_is_no_blocker(repo):
+    """The scan only warns of it, and the two must not disagree."""
+    _, llm = check(repo, CLEAR)
+    said = " ".join(llm.seen[0][0].content.split())
+    assert ('A default such as `os.getenv("DB_HOST", "localhost")` or `os.getenv("DB_HOST") '
+            'or "localhost"` is no blocker') in said
 
 
 def test_a_request_in_the_code_stays_inside_the_files_part(repo):
@@ -156,6 +164,65 @@ def test_an_invented_quote_is_refused_once_and_then_the_check_fails(repo):
     result, llm = check(repo, blocked("time.sleep(999)"), blocked("time.sleep(999)"), CLEAR)
     assert (result.clear, result.blockers, result.calls) == (False, [], 2)
     assert result.problem.startswith(NOT_CHECKED) and len(llm.seen) == 2
+
+
+THOUGHT = f"<think>If there is nothing I reply {CLEAR}. But slow() sleeps 300 s.</think>\n"
+
+
+@pytest.mark.parametrize("reply", [
+    THOUGHT + blocked(),
+    blocked() + f"\nWithout it the answer would be {CLEAR}",
+    CLEAR + blocked(why="it waits").replace("}]}}", ""),          # cut off, so not readable
+    CLEAR + '{"final": {"blockers": [{"quote": "print("x")"}]}}',
+    blocked() + blocked("import time"),
+], ids=["empty first", "empty last", "cut off", "damaged", "two different"])
+def test_two_answers_that_differ_are_sent_back(repo, reply):
+    result, llm = check(repo, reply, blocked())
+    assert not result.clear and [f.line for f in result.blockers] == [7]
+    assert result.calls == len(llm.seen) == 2
+    assert "exactly one JSON object" in llm.seen[1][-1].content.partition("Fix this")[0]
+    result, _ = check(repo, reply, reply)
+    assert not result.clear and result.problem.startswith(NOT_CHECKED)
+
+
+def test_the_same_answer_twice_is_one_answer(repo):
+    result, llm = check(repo, f"{blocked()}\nSo:\n```json\n{blocked()}\n```")
+    assert [f.line for f in result.blockers] == [7] and len(llm.seen) == 1
+    result, llm = check(repo, f"{CLEAR} {CLEAR}")
+    assert result.clear and len(llm.seen) == 1
+
+
+def test_an_answer_quoted_in_a_reason_is_no_second_answer(repo):
+    result, llm = check(repo, blocked(why=f"it waits, so {CLEAR} is wrong"))
+    assert len(result.blockers) == len(llm.seen) == 1
+
+
+INVENTED = "a request waits 900 seconds and the move costs 412 USD more a month"
+
+
+@pytest.mark.parametrize("why", [
+    INVENTED, "a request waits 900 seconds", "it costs 200 USD more", "it waits on line 4",
+    "it waits 5 minutes", "it waits 3000 seconds"])
+def test_a_figure_that_is_not_in_the_file_is_sent_back(repo, why):
+    result, llm = check(repo, blocked(why=why), blocked(why="a request waits 300 seconds"))
+    assert [f.what for f in result.blockers] == ["a request waits 300 seconds"]
+    assert len(llm.seen) == 2 and "figure" in llm.seen[1][-1].content
+    result, _ = check(repo, blocked(why=why), blocked(why=why))
+    assert not result.clear and result.blockers == [] and result.problem
+
+
+@pytest.mark.parametrize("why", [
+    "a request waits 300 seconds", "it waits longer than the 230 seconds that Azure allows",
+    "line 7 makes a request wait", "it calls S3 and waits for the P95 of the day"])
+def test_a_figure_of_the_file_or_of_the_question_may_be_used(repo, why):
+    result, llm = check(repo, blocked(why=why))
+    assert [f.what for f in result.blockers] == [why] and len(llm.seen) == 1
+
+
+def test_a_figure_of_another_file_does_not_count(repo):
+    result, llm = check(repo, blocked(why="it waits 900 seconds"), CLEAR,
+                        code="import other\n" + SLOW, other="WAIT = 900\n")
+    assert len(llm.seen) == 2
 
 
 def test_an_empty_answer_is_not_repeated_to_the_model(repo):

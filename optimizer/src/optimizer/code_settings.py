@@ -25,7 +25,12 @@ class Settings:
     def add(self, name: str, default: ast.AST | None, where: tuple[str, int],
             code: Code, scopes: Scopes) -> None:
         self.required[name] = self.required.get(name, False) or default is None
-        for node in ast.walk(default) if default else ():
+        if default:
+            self.add_default(name, default, where, code, scopes)
+
+    def add_default(self, name: str, default: ast.AST, where: tuple[str, int],
+                    code: Code, scopes: Scopes) -> None:
+        for node in ast.walk(default):
             self.defaults.add(id(node))
             if THIS_COMPUTER.search(code.text(node, scopes) or ""):
                 self.warnings.append((*where, LOCAL_DEFAULT.format(name)))
@@ -39,6 +44,7 @@ def read_settings(code: Code) -> Settings:
     for source in code.sources:
         for node, scopes in code.visit(source):
             _environment(found, code, source, node, scopes)
+            _after_or(found, code, source, node, scopes)
     for name in code.classes:
         family = list(code.family(name))
         if any(_is_base_settings(base) for one in family for base in one.bases):
@@ -48,15 +54,35 @@ def read_settings(code: Code) -> Settings:
 
 def _environment(found: Settings, code: Code, source: Source, node: ast.AST,
                  scopes: Scopes) -> None:
-    default = None
-    if isinstance(node, ast.Call) and code.origin(node.func, scopes) in READS:
-        key, default = _argument(node, 0, "key"), _argument(node, 1, "default")
-    elif (isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load)
-          and code.origin(node.value, scopes) == "os.environ"):
-        key = node.slice
-    else:
+    read = _read(code, node, scopes)
+    if read:
+        key, default = read
+        _add(found, code, (source.path, node.lineno), scopes, code.text(key, scopes), default)
+
+
+def _after_or(found: Settings, code: Code, source: Source, node: ast.AST,
+              scopes: Scopes) -> None:
+    """`os.getenv("X") or "localhost"`: what follows a setting is its default as well."""
+    if not (isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or)):
         return
-    _add(found, code, (source.path, node.lineno), scopes, code.text(key, scopes), default)
+    for place, value in enumerate(node.values, 1):
+        read = _read(code, value, scopes)
+        name = code.text(read[0], scopes) if read else None
+        if name and NAME.fullmatch(name):
+            for default in node.values[place:]:
+                found.add_default(name, default, (source.path, value.lineno), code, scopes)
+            return
+
+
+def _read(code: Code, node: ast.AST, scopes: Scopes
+          ) -> tuple[ast.AST | None, ast.AST | None] | None:
+    """The name and the default of the setting that a node reads from the environment."""
+    if isinstance(node, ast.Call) and code.origin(node.func, scopes) in READS:
+        return _argument(node, 0, "key"), _argument(node, 1, "default")
+    if (isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load)
+            and code.origin(node.value, scopes) == "os.environ"):
+        return node.slice, None
+    return None
 
 
 def _add(found: Settings, code: Code, where: tuple[str, int], scopes: Scopes,

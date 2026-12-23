@@ -715,6 +715,31 @@ def test_the_default_of_a_setting_given_by_position(repo, code):
     assert result.blockers == [] and len(result.warnings) == 1
 
 
+def test_or_and_the_second_argument_are_the_same_warning(repo):
+    texts = {scan(repo, f"import os\nURL = {read}\n").warnings[0].what for read in (
+        "os.getenv('DB', 'redis://localhost')", "os.getenv('DB') or 'redis://localhost'",
+        "os.environ.get('DB') or 'redis://localhost'")}
+    assert len(texts) == 1
+
+
+@pytest.mark.parametrize("code", [
+    "import redis\nredis.Redis(host='localhost')\n",
+    "import os, redis\nredis.Redis(host='localhost') or os.getenv('DB_HOST')\n",
+    "import os\nURL = os.getenv('DB') and 'redis://localhost'\n",
+    "import os\nURL = app.title or 'redis://localhost'\n",
+    "import os, redis\nr = print(os.getenv('A')) or redis.Redis(host='localhost')\n",
+])
+def test_an_address_that_no_setting_replaces_stays_a_blocker(repo, code):
+    result = scan(repo, code)
+    assert places(result.blockers) == [("main.py", 4)] and result.warnings == []
+
+
+def test_or_without_this_computer_is_no_warning(repo):
+    result = scan(repo, "import os\nHOST = os.getenv('DB_HOST') or 'db.example.com'\n")
+    assert (result.blockers, result.warnings) == ([], [])
+    assert settings(result) == {"DB_HOST": True}
+
+
 def test_a_repository_object_in_another_module(repo):
     # A todo app as in many tutorials: no global, no dict of a module, and still in memory.
     result = scan(repo, "from store import repository\n@app.post('/')\ndef add(t):\n"
@@ -921,6 +946,20 @@ def test_a_fault_in_the_scan_is_a_blocker(repo, monkeypatch, caplog):
     ("import os\nos.environ[f'{app}_KEY']\n", 4, "name"),
     ("import os\nos.getenv('DB_HOST', 'localhost')\n", 4, "DB_HOST"),
     ("import os\nos.getenv('DB', 'postgresql://me:never-copy@localhost/x')\n", 4, "DB"),
+    # `or` gives a setting a default as well
+    ("import os\nHOST = os.getenv('DB_HOST') or 'localhost'\n", 4, "DB_HOST"),
+    ("import os, redis\nredis.Redis(host=os.environ.get('DB_HOST') or '127.0.0.1')\n", 4,
+     "DB_HOST"),
+    ("from os import getenv\nURL = getenv('DB') or 'postgresql://me:never-copy@localhost/x'\n",
+     4, "DB"),
+    ("import os\nURL = f\"redis://{os.getenv('DB_HOST') or 'localhost'}/0\"\n", 4, "DB_HOST"),
+    ("import os\nURL = 'redis://' + (os.getenv('DB_HOST') or 'localhost') + '/0'\n", 4,
+     "DB_HOST"),
+    ("import os\nHOST = 'localhost'\ndef f():\n    return os.getenv('DB_HOST') or HOST\n", 6,
+     "DB_HOST"),
+    ("import os\nurl = os.getenv('A') or os.environ.get('B') or 'redis://localhost'\n", 4,
+     "setting A is"),
+    ("import os, redis\nr = os.getenv('DB') or redis.Redis(host='localhost')\n", 4, "DB"),
     ("import decouple\n", 3, "decouple"),
     ("from environs import Env\n", 3, "environs"),
     ("from dynaconf import Dynaconf\n", 3, "dynaconf"),

@@ -395,6 +395,20 @@ def test_a_check_that_fails_is_like_a_blocker_but_says_so(repo):
     assert why in llm.seen[2][1].content
 
 
+def test_a_figure_that_the_check_made_up_never_counts_as_given(repo):
+    invented = json.dumps({"final": {"blockers": [
+        {"path": "main.py", "quote": "time.sleep(300)", "why":
+         "a request waits 900 seconds and the move costs 412 USD more a month"}]}})
+    repeated = KEEP.replace("CPU stays low.", "Moving would cost 412 USD more a month and "
+                                              "a request waits 900 seconds.")
+    result, llm, _ = review(movable(repo), MOVE, invented, invented, repeated, KEEP)
+    assert result.outcome == "keep" and result.calls == len(llm.seen) == 5
+    assert "The number 412" in llm.seen[4][-1].content
+    assert "The number 900" in llm.seen[4][-1].content
+    problems = str([o.problems for o in result.options])
+    assert "412" not in problems and "could not be checked" in problems
+
+
 def test_no_files_when_the_code_changed_after_the_check(repo):
     class Slow(Scripted):
         def _call(self, messages, *args, **kwargs):

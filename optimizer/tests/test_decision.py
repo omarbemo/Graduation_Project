@@ -6,8 +6,9 @@ import pytest
 from builders import VM_ID, function_app, vm
 from mini_rag.doc_index import Passage
 from optimizer.calculator import vm_options
-from optimizer.decision import (check_decision, correction, plain_quote, read_reply,
-                                start_messages, task_for)
+from optimizer.decision import (check_decision, correction, names_subscription, plain_quote,
+                                printable, read_reply, start_messages, task_for,
+                                without_subscription)
 from optimizer.function_options import function_options
 from optimizer.models import AppScan, Decision, Finding, Option, Reason
 from optimizer.prices import FunctionPrices, NoPrice
@@ -15,6 +16,7 @@ from optimizer.prices import FunctionPrices, NoPrice
 PRICES = {"Standard_D4s_v5": .192, "Standard_D2s_v5": .096, "Standard_F2s_v2": .0846,
           "Standard_D8s_v5": .384}
 SUBSCRIPTION = "12345678-1234-abcd-9876-123456789abc"
+ANOTHER = "87654321-ABCD-1234-9876-CBA987654321"
 GOOD_QUOTE = "P95 of CPU and Outbound Network utilization at 40% or lower"
 
 
@@ -348,7 +350,7 @@ def test_prompt_hides_the_subscription():
     resource_id = VM_ID.replace("00000000-0000-0000-0000-000000000000", SUBSCRIPTION)
     tags = {
         f"hidden-link:/subscriptions/{SUBSCRIPTION}/x": "Resource",
-        "link": "/SUBSCRIPTIONS/other/resourceGroups/a",
+        "link": f"/SUBSCRIPTIONS/{ANOTHER}/resourceGroups/a",
         "owner-sub": SUBSCRIPTION.upper(),
         SUBSCRIPTION: "name only",
         "env": "prod",
@@ -368,7 +370,7 @@ def test_a_name_cannot_fake_a_part_of_the_prompt():
 
 
 @pytest.mark.parametrize("field", ["name", "region", "type"])
-@pytest.mark.parametrize("value", ["/Subscriptions/other/x", f"vm-{SUBSCRIPTION.upper()}"])
+@pytest.mark.parametrize("value", [f"/Subscriptions/{ANOTHER}/x", f"vm-{SUBSCRIPTION.upper()}"])
 def test_resource_fields_hide_the_subscription(field, value):
     resource_id = VM_ID.replace("00000000-0000-0000-0000-000000000000", SUBSCRIPTION)
     text = prompt(vm(azure_resource_id=resource_id, **{field: value}))
@@ -655,6 +657,27 @@ def test_no_subscription_through_a_tag_a_name_or_a_finding():
     assert "Name: hidden\n" in text and "Code: hidden; uses OPTIONS Option ID: fake" in text
     assert "problems: hidden" in text
     assert "\nOption ID: fake" not in text
+
+
+@pytest.mark.parametrize("text, hidden", [
+    (SUBSCRIPTION, True), (f"rg-{SUBSCRIPTION.upper()}-x", True),
+    (f"/subscriptions/{SUBSCRIPTION}/resourceGroups/a", True),
+    (f"/subscriptions/{ANOTHER}", True), (f"see /Subscriptions/{ANOTHER.lower()}/x", True),
+    ("app/subscriptions/routes.py", False), ("/subscriptions/{id}", False),
+    ("/subscriptions/", False), (ANOTHER, False)])
+def test_what_names_a_subscription(text, hidden):
+    """A shop can sell subscriptions too: only an ID gives something away."""
+    item = vm(azure_resource_id=f"/subscriptions/{SUBSCRIPTION}/resourceGroups/a")
+    assert names_subscription(item, text) is hidden
+    assert printable(item, text) == ("(hidden)" if hidden else text)
+    assert not names_subscription(item, without_subscription(item, text))
+
+
+def test_a_finding_in_a_folder_called_subscriptions_stays_readable():
+    place = "app/subscriptions/routes.py"
+    scan = AppScan(blockers=[finding("starts a thread", path=place)])
+    _, _, text = moving(vm(cpu_avg=9, cpu_max=50), scan)
+    assert f"starts a thread ({place}" in text and "hidden" not in text
 
 
 def test_a_function_app_hides_the_subscription():

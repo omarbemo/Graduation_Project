@@ -23,6 +23,7 @@ MIN_QUOTE = 20          # characters: shorter pieces are found almost anywhere
 MOST_PROBLEMS = 5       # from a badly shaped reply
 DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
 SHOWN = 60              # characters of the model's own words repeated in a problem
+GUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 
 TASK = """You advise whether one Azure {reviewed} should be {actions}.
 Code has already worked out the options and all their figures. You choose one option
@@ -185,16 +186,18 @@ def _safe(item: ReviewItem, value: str) -> str:
 
 
 def names_subscription(item: ReviewItem, text: str) -> bool:
-    """Whether the text would give away the subscription ID."""
-    return "/subscriptions/" in text.lower() or without_subscription(item, text) != text
+    """Whether the text would give away a subscription ID."""
+    return without_subscription(item, text) != text
 
 
 def without_subscription(item: ReviewItem, text: str) -> str:
-    """The text with the subscription ID replaced, for a text that is needed as a whole."""
-    found = re.search(r"/subscriptions/([^/]+)", item.azure_resource_id, re.IGNORECASE)
-    if not found:
-        return text
-    return re.sub(re.escape(found[1]), "<hidden>", text, flags=re.IGNORECASE)
+    """The text with this resource's subscription ID replaced, and any other one in an
+    Azure address. An app can have a folder or a page called "subscriptions" itself."""
+    ids = [rf"(?<=/subscriptions/){GUID}"]
+    own = re.search(r"/subscriptions/([^/]+)", item.azure_resource_id, re.IGNORECASE)
+    if own:
+        ids.append(re.escape(own[1]))
+    return re.sub("|".join(ids), "<hidden>", text, flags=re.IGNORECASE)
 
 
 def printable(item: ReviewItem, text: str) -> str:
@@ -351,15 +354,15 @@ def _without_marks(text: str) -> str:
 
 
 def _number_problems(d: Decision, prompt_text: str) -> list[str]:
-    given = {value for value, _ in _numbers(prompt_text)}
+    given = {value for value, _ in numbers(prompt_text)}
     own = "\n".join([*(r.text for r in d.reasons), *d.risks])
     unknown = dict.fromkeys(                      # each one once, in the order written
-        written for value, written in _numbers(own) if value not in given)
+        written for value, written in numbers(own) if value not in given)
     return [f"The number {_short(written)} in a reason or risk was not given to you. "
             "Use only figures you were given." for written in unknown]
 
 
-def _numbers(text: str) -> list[tuple[float, str]]:
+def numbers(text: str) -> list[tuple[float, str]]:
     """Each number as (value, as written). Signs and units are ignored.
 
     A word that starts with a letter, `_` or `#` is a name (P95, Standard_D2s_v5),
