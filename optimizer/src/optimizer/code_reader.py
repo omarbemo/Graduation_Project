@@ -22,15 +22,20 @@ FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 
 # The names that `from x import *` brings along, for the libraries that a rule knows.
 STARS = {
-    "asyncio": ("create_task", "ensure_future"),
-    "concurrent.futures": ("ProcessPoolExecutor",),
+    "asyncio": ("create_task", "ensure_future", "Queue", "LifoQueue", "PriorityQueue"),
+    "chromadb": ("PersistentClient",),
+    "concurrent.futures": ("ProcessPoolExecutor", "ThreadPoolExecutor"),
+    "duckdb": ("connect",),
     "fastapi": ("FastAPI", "BackgroundTasks"),
     "multiprocessing": ("Process", "Pool"),
     "os": ("environ", "getenv", "popen", "system"),
     "pydantic": ("BaseSettings", "Field"),
     "pydantic_settings": ("BaseSettings",),
+    "queue": ("Queue", "LifoQueue", "PriorityQueue", "SimpleQueue"),
+    "shelve": ("open",),
     "subprocess": ("Popen", "call", "check_call", "check_output", "run"),
     "threading": ("Thread", "Timer"),
+    "tinydb": ("TinyDB",),
 }
 Scopes = tuple[dict[str, str], ...]      # what each name stands for, innermost scope first
 Place = tuple[str, int | None, str]      # path, line, and what was found there
@@ -178,12 +183,17 @@ class Code:
         self._texts: dict[str, ast.AST] = {}     # the constants, by their full names
         self.fallbacks: set[int] = set()         # the ids of those that only fill a gap
         self.classes: dict[str, Class] = {}
+        # What each variable is given and each function returns, by their full names.
+        self._given: dict[str, list[tuple[ast.AST, Scopes]]] = {}
         for source in sources:
             source.names.update(_module_names(source))
         self._share_stars()
         for source in sources:
             self._add_texts(source.module, source.tree)
+            given = _given(source)
             for node, scopes in self.visit(source):
+                for name in given.get(id(node), ()):
+                    self._given.setdefault(name, []).append((node, scopes))
                 if isinstance(node, ast.ClassDef):
                     one = Class(source, node, scopes, [self.origin(base, scopes)
                                                        for base in node.bases])
@@ -194,7 +204,8 @@ class Code:
     def _add_texts(self, owner: str, body: ast.AST, given: Iterable[str] = ()) -> None:
         """The texts that names stand for. When a name also gets something else, or is one
         of the arguments `given`, its text is a fallback: `if not host: host = "x"`."""
-        pairs = list(assignments(body))
+        pairs = [(target, value) for target, value in assignments(body)
+                 if not _changes(target.id, value)]
         other = {target.id for target, value in pairs
                  if plain_text(value) is None and not isinstance(value, ast.Constant)}
         for target, value in pairs:
@@ -232,6 +243,21 @@ class Code:
                 seen.add(name)
                 yield self.classes[name]
                 todo.extend(self.classes[name].bases)
+
+    def made(self, value: ast.AST | None, scopes: Scopes
+             ) -> Iterator[tuple[ast.AST, Scopes]]:
+        """A value, and what it comes from: what its variable is given, and what the app's
+        own function returns that makes it."""
+        todo, seen = [(value, scopes)], set()
+        while todo:
+            value, scopes = todo.pop(0)
+            value = value.value if isinstance(value, ast.Await) else value
+            if value is None or id(value) in seen:
+                continue
+            seen.add(id(value))
+            yield value, scopes
+            node = value.func if isinstance(value, ast.Call) else value
+            todo += self._given.get(self.origin(node, scopes), ())
 
     def _share_stars(self) -> None:
         """Local modules hand their names on through `from x import *`, also in a row."""
@@ -500,9 +526,56 @@ def _names(nodes: list, package: str, scopes: Scopes,
         origin = _origin(node.value, (names, *scopes))
         # Another name for the same thing: `T = Thread`, or `loop = asyncio.get_event_loop()`.
         if origin and (isinstance(node.value, (ast.Name, ast.Attribute))
-                       or origin.startswith("asyncio.")):
+                       or origin.startswith("asyncio.") and origin.endswith("_loop.()")):
             names[node.targets[0].id] = origin
     return names
+
+
+def _given(source: Source) -> dict[int, list[str]]:
+    """The ids of the values that the variables of a module and of its functions are given
+    and that the functions return, each with the full names of those."""
+    given, owners = {}, {}                   # an owner: the class or function around it
+
+    def add(name: str, value: ast.AST) -> None:
+        given.setdefault(id(value), []).append(name)
+
+    for target, value in assignments(source.tree):
+        add(f"{source.module}.{target.id}", value)
+    todo = [source.tree]
+    while todo:
+        node = todo.pop()
+        todo.extend(ast.iter_child_nodes(node))
+        if isinstance(node, ast.ClassDef):
+            owners.update((id(child), f"{source.module}.{node.name}") for child in node.body)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for target, value in assignments(node):
+                add(f"<{id(node)}>.{target.id}", value)
+            for inner in own_nodes(node.body):
+                if isinstance(inner, ast.Return) and inner.value:
+                    add(f"{owners.get(id(node), source.module)}.{node.name}", inner.value)
+                elif isinstance(inner, FUNCTIONS):
+                    owners[id(inner)] = f"<{id(node)}>"
+    return given
+
+
+def _changes(name: str, value: ast.AST) -> bool:
+    """Whether a value is only the variable itself with a change: `url = url.strip()`."""
+    todo, found = [value], False
+    while todo:
+        node = todo.pop()
+        if isinstance(node, ast.IfExp):
+            todo += [node.body, node.orelse]
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            todo.append(node.func.value)
+        elif isinstance(node, ast.BinOp):
+            todo.append(node.left)
+        elif isinstance(node, ast.Subscript):
+            todo.append(node.value)
+        elif isinstance(node, ast.Name) and node.id == name:
+            found = True
+        else:
+            return False
+    return found
 
 
 def _imported(node: ast.Import | ast.ImportFrom, package: str) -> dict[str, str]:

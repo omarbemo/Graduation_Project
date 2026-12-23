@@ -14,6 +14,10 @@ TIMER = "starts a timer in the background, which may be stopped at any time afte
 PROCESS = "works with more than one process, which may be stopped at any time after the request"
 PROGRAM = ("starts another program beside the app, which may be stopped at any time after the "
            "request")
+POOL = ("keeps threads or processes ready for work in the background, which may be stopped at any "
+        "time after the request")
+USES_POOL = ("hands work to other threads or processes, which only goes well when the answer waits "
+             "for that work")
 OTHER_PROGRAM = "runs another program, which must also be there on Azure Functions"
 SCHEDULER = "uses {} to run work in the background, which stops when no requests come in"
 WEBSOCKET = "keeps a connection open with WebSockets, which Azure Functions cannot do"
@@ -21,6 +25,8 @@ HOOK = "runs code when the app starts or stops, which is not reliable on Azure F
 SQLITE = "keeps data in SQLite, a file on the machine's disk, which Azure Functions does not keep"
 SQLITE_CODE = ("has code for SQLite, which keeps data in a file on the machine's disk, and Azure "
                "Functions does not keep that")
+FILE_DATABASE = ("keeps data with {}, in a file on the machine's disk, which Azure Functions does "
+                 "not keep")
 WRITES = "writes files to the machine's disk, which Azure Functions does not keep"
 LOCAL_DATABASE = ("connects to a database or another program on the same machine (localhost), "
                   "which does not exist on Azure Functions")
@@ -37,8 +43,6 @@ SETTINGS_LIBRARY = "reads settings with {}, so their names are missing from the 
 FASTAPI = {"fastapi.FastAPI", "fastapi.applications.FastAPI"}
 USES = {
     "threading.Thread": THREAD, "_thread.start_new_thread": THREAD, "threading.Timer": TIMER,
-    "concurrent.futures.ProcessPoolExecutor": PROCESS,
-    "concurrent.futures.process.ProcessPoolExecutor": PROCESS,
     "subprocess.Popen": PROGRAM, "asyncio.create_subprocess_exec": PROGRAM,
     "asyncio.create_subprocess_shell": PROGRAM,
     "starlette.routing.WebSocketRoute": WEBSOCKET, "fastapi.routing.APIWebSocketRoute": WEBSOCKET,
@@ -46,6 +50,9 @@ USES = {
     # It gives the app a start hook of its own.
     "tortoise.contrib.fastapi.register_tortoise": HOOK,
     "tortoise.contrib.fastapi.RegisterTortoise": HOOK,
+    "tinydb.TinyDB": FILE_DATABASE.format("TinyDB"),
+    "shelve.open": FILE_DATABASE.format("shelve"),
+    "chromadb.PersistentClient": FILE_DATABASE.format("Chroma"),
     "os.mkdir": WRITES, "os.makedirs": WRITES, "shutil.move": WRITES,
     "shutil.copy": WRITES, "shutil.copy2": WRITES, "shutil.copyfile": WRITES,
     "shutil.copytree": WRITES, "logging.FileHandler": WRITES,
@@ -53,6 +60,9 @@ USES = {
     "logging.handlers.TimedRotatingFileHandler": WRITES,
     "logging.handlers.WatchedFileHandler": WRITES,
 }
+POOLS = {"concurrent.futures.ThreadPoolExecutor", "concurrent.futures.ProcessPoolExecutor",
+         "concurrent.futures.thread.ThreadPoolExecutor",
+         "concurrent.futures.process.ProcessPoolExecutor"}
 MAY_USE = {
     "fastapi.BackgroundTasks": AFTERWARDS, "fastapi.background.BackgroundTasks": AFTERWARDS,
     "starlette.background.BackgroundTasks": AFTERWARDS,
@@ -74,6 +84,8 @@ METHODS = {"on_event": HOOK, "add_event_handler": HOOK, "lifespan_context": HOOK
            "add_api_websocket_route": WEBSOCKET, "add_websocket_route": WEBSOCKET,
            "websocket_route": WEBSOCKET, "mkdir": WRITES}
 HOOK_OPTIONS = {"lifespan", "on_startup", "on_shutdown"}
+# DuckDB keeps nothing on this machine's disk with these: in memory, or in a service.
+NO_DUCKDB_FILE = (":memory:", ":default:", "md:", "motherduck:")
 
 HERE = r"(localhost|127\.0\.0\.1|\[::1\])(?![\w.-])"
 DATABASE_URL = re.compile(
@@ -100,12 +112,14 @@ PATHS = {"pathlib.Path", "pathlib.PurePath", "os.path.join"}
 
 CONTAINERS = {"dict", "list", "set", "collections.defaultdict", "collections.OrderedDict",
               "collections.deque", "collections.Counter", "cachetools.TTLCache",
-              "cachetools.LRUCache", "weakref.WeakValueDictionary"}
+              "cachetools.LRUCache", "weakref.WeakValueDictionary",
+              "asyncio.Queue", "asyncio.LifoQueue", "asyncio.PriorityQueue", "queue.Queue",
+              "queue.LifoQueue", "queue.PriorityQueue", "queue.SimpleQueue"}
 CONTAINER_NODES = (ast.Dict, ast.List, ast.Set, ast.DictComp, ast.ListComp, ast.SetComp)
 CHANGES = {"append", "appendleft", "extend", "extendleft", "insert", "remove", "pop", "popleft",
            "popitem", "clear", "update", "setdefault", "add", "discard", "sort", "reverse",
            "difference_update", "intersection_update", "symmetric_difference_update",
-           "move_to_end", "rotate", "subtract"}
+           "move_to_end", "rotate", "subtract", "put", "put_nowait"}
 # Functions that change the list they are given first.
 LIST_CHANGES = {"heapq.heappush", "heapq.heappop", "heapq.heapify", "bisect.insort",
                 "random.shuffle"}
@@ -137,10 +151,12 @@ def check_code(code: Code, defaults: set[int], app: str) -> Places:
     changed without changing the code, so it is a warning and not a blocker."""
     blockers, warnings, changes = [], [], {}
     kept, for_logging = _kept_in_memory(code, app), _for_logging(code)
+    hooks, starting = _start_hooks(code), _set_up_objects(code)
     for source in code.sources:
         has_fastapi = {*FASTAPI, "fastapi"} & set(source.names.values())
         no_text = set()                      # descriptions, and parts of a longer text
         at_start = set()                     # what runs once, while the app is made
+        no_warning = set()                   # what is a blocker already
         for node, scopes in code.visit(source):
             view = _View(code, source, scopes, app)
             if isinstance(node, ast.Expr):
@@ -154,16 +170,26 @@ def check_code(code: Code, defaults: set[int], app: str) -> Places:
                 if has_fastapi and any(isinstance(n, ast.Call) and view.name(n.func) in FASTAPI
                                        for n in own):
                     at_start.update(map(id, own))
+                    starting.update(map(id, own))
+                if (view.name(ast.Name(node.name)) in hooks
+                        or any(called(one) == "on_event" for one in node.decorator_list)):
+                    starting.update(map(id, own))
                 at_start.update(_set_up(node.args, own))
             is_text = id(node) not in no_text and (
                 isinstance(node, (ast.Constant, ast.JoinedStr)) or is_joined(node))
             text = view.text(node) if is_text else None
             found = [_use(node, view), _method(node), _writes(node, view, for_logging),
-                     _library(node, view)]
+                     _library(node, view), _duckdb_file(node, view)]
+            if any(_in_app_state(target, view) for target in _targets(node)):
+                starting.add(id(node.value))
+            if (isinstance(node, ast.Call) and view.library(node.func) in POOLS
+                    and (len(scopes) == 1 or id(node) in starting)):
+                found.append(POOL)
+                no_warning.add(id(node.func))
             if text and text.startswith("sqlite"):
                 # An address of a database, or only a question such as `kind == "sqlite"`.
                 found.append(SQLITE if ":" in text.split("/")[0] else SQLITE_CODE)
-            doubtful = [_doubtful(node, view)]
+            doubtful = [] if id(node) in no_warning else [_doubtful(node, view)]
             if id(node) not in defaults:
                 if id(node) not in code.fallbacks and _local_database(
                         node, is_text, replace(view, sure=True), defaults):
@@ -182,6 +208,30 @@ def check_code(code: Code, defaults: set[int], app: str) -> Places:
         found = warnings if "cache" in name.lower() else blockers
         found.append((*min(places), MEMORY.format(name)))
     return blockers, warnings
+
+
+def _start_hooks(code: Code) -> set[str]:
+    """The full names of the functions that the app is given to run when it starts or stops."""
+    return {code.origin(part, scopes) for source in code.sources
+            if any(_hooks_in(node) for node in ast.walk(source.tree))    # `visit` takes longer
+            for node, scopes in code.visit(source) for given in _hooks_in(node)
+            for part in ast.walk(given) if isinstance(part, (ast.Name, ast.Attribute))} - {""}
+
+
+def _hooks_in(node: ast.AST) -> list[ast.AST]:
+    if isinstance(node, ast.keyword) and node.arg in HOOK_OPTIONS:
+        return [node.value]
+    if isinstance(node, ast.Call) and called(node) == "add_event_handler":
+        return [*node.args[1:], *(k.value for k in node.keywords)]
+    return []
+
+
+def _set_up_objects(code: Code) -> set[int]:
+    """The ids of what the `__init__` of an object holds that a module makes."""
+    return {id(node) for name in code.instances for one in code.family(name)
+            for function in one.node.body if getattr(function, "name", "") == "__init__"
+            and isinstance(function, ast.FunctionDef)
+            for node in own_nodes(function.body, stop=FUNCTIONS)}
 
 
 def _is_use(node: ast.AST) -> bool:
@@ -207,6 +257,14 @@ def _method(node: ast.AST) -> str | None:
             and node.func.attr == "websocket"):
         return WEBSOCKET
     return None
+
+
+def _duckdb_file(node: ast.AST, view: _View) -> str | None:
+    if not isinstance(node, ast.Call) or view.library(node.func) != "duckdb.connect":
+        return None
+    given = node.args[:1] or [k.value for k in node.keywords if k.arg in ("database", None)]
+    path = replace(view, sure=True).text(given[0]) if given else ":memory:"
+    return None if (path or "").startswith(NO_DUCKDB_FILE) else FILE_DATABASE.format("DuckDB")
 
 
 def _library(node: ast.AST, view: _View) -> str | None:
@@ -340,6 +398,8 @@ def _doubtful(node: ast.AST, view: _View) -> str | None:
     if not _is_use(node):
         return None
     name = view.library(node)
+    if name in POOLS or getattr(node, "attr", "") == "run_in_executor":
+        return USES_POOL
     if name.startswith("importlib.") and name.split(".")[1] not in (
             "metadata", "resources", "abc"):
         return LOADED
@@ -351,7 +411,7 @@ def _doubtful(node: ast.AST, view: _View) -> str | None:
 def _kept_in_memory(code: Code, app: str) -> set[str]:
     """What outlives a request, each with its full name: the dicts, lists and sets of the
     modules, those and the numbers of the classes, the same in an object that a module
-    makes, and what `app.state` starts with."""
+    makes or that is put into `app.state`, and what `app.state` starts with."""
     kept = set()
     for source in code.sources:
         view = _View(code, source, (source.names,), "")
@@ -360,19 +420,29 @@ def _kept_in_memory(code: Code, app: str) -> set[str]:
     for one in code.classes.values():
         kept |= {f"{one.name}.{name}" for name in _class_data(one, code)}
     for name in code.instances:
-        family = list(code.family(name))
-        data = {attribute for one in family
-                for attribute in _class_data(one, code) | _object_data(one, code)}
-        kept |= {f"{one.name}.().{attribute}" for one in family for attribute in data}
+        kept |= _instance_data(name, code)
     for source in code.sources:
         for node, scopes in code.visit(source):
             view = _View(code, source, scopes, app)
-            kept |= {f"{app}.state.{target.attr}" for target in _targets(node)
+            state = {f"{app}.state.{target.attr}" for target in _targets(node)
                      if isinstance(target, ast.Attribute)
-                     and view.name(target.value).endswith(".state")
-                     and (_is_container(node.value, view) or view.name(node.value) in kept
-                          or _holds_container(node.value, view))}
+                     and view.name(target.value).endswith(".state")}
+            for value, where in code.made(node.value, scopes) if state else ():
+                view = _View(code, source, where, app)
+                if (_is_container(value, view) or view.name(value) in kept
+                        or _holds_container(value, view)):
+                    kept |= state
+                if isinstance(value, ast.Call):
+                    kept |= _instance_data(view.name(value.func), code)
     return kept
+
+
+def _instance_data(name: str, code: Code) -> set[str]:
+    """The full names of what an object of the class `name` keeps for all requests."""
+    family = list(code.family(name))
+    data = {attribute for one in family
+            for attribute in _class_data(one, code) | _object_data(one, code)}
+    return {f"{one.name}.().{attribute}" for one in family for attribute in data}
 
 
 def _holds_container(value: ast.AST, view: _View) -> bool:

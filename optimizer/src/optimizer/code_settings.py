@@ -42,9 +42,12 @@ class Settings:
 def read_settings(code: Code) -> Settings:
     found = Settings()
     for source in code.sources:
+        conditions = set()
         for node, scopes in code.visit(source):
+            conditions.update(map(id, _conditions(node, id(node) in conditions)))
             _environment(found, code, source, node, scopes)
-            _after_or(found, code, source, node, scopes)
+            if id(node) not in conditions:
+                _after_or(found, code, source, node, scopes)
     for name in code.classes:
         family = list(code.family(name))
         if any(_is_base_settings(base) for one in family for base in one.bases):
@@ -72,6 +75,20 @@ def _after_or(found: Settings, code: Code, source: Source, node: ast.AST,
             for default in node.values[place:]:
                 found.add_default(name, default, (source.path, value.lineno), code, scopes)
             return
+
+
+def _conditions(node: ast.AST, inside: bool) -> list[ast.AST]:
+    """The parts of a node that are only asked whether they are true. `inside`: whether the
+    node is such a part itself."""
+    if isinstance(node, (ast.If, ast.While, ast.IfExp, ast.Assert)):
+        return [node.test]
+    if isinstance(node, ast.comprehension):
+        return node.ifs
+    if isinstance(node, ast.match_case):
+        return [node.guard] if node.guard else []
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        return [node.operand]
+    return node.values if inside and isinstance(node, ast.BoolOp) else []
 
 
 def _read(code: Code, node: ast.AST, scopes: Scopes

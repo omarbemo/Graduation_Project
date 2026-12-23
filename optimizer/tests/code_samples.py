@@ -6,6 +6,12 @@ import pytest
 from optimizer.code_scan import scan_app
 
 APP = "from fastapi import FastAPI\napp = FastAPI()\n"       # `code` starts at line 3
+# Every library that the small apps import. An app imports nothing that it does not list.
+LIBRARIES = ("aiocron aiofiles aiosqlite alembic apscheduler arq celery chromadb decouple dramatiq "
+             "duckdb dynaconf environs fastapi fastapi-utils faker flask huey hypercorn mangum "
+             "numpy openai other pandas pika pydantic-settings pymongo python-decouple "
+             "python-socketio qdrant-client redis requests rocketry rq rq-dashboard schedule "
+             "scheduler sqlalchemy tinydb tortoise-orm uvicorn")
 opened: list[str] | None = None
 
 
@@ -40,7 +46,7 @@ def repo(tmp_path):
 
 def scan(repo, code="", app_path=None, **files):
     """An app in main.py with `code` below it, and more files by name without `.py`."""
-    repo({"requirements.txt": "fastapi\n", "main.py": APP + code,
+    repo({"requirements.txt": LIBRARIES.replace(" ", "\n") + "\n", "main.py": APP + code,
           **{f"{name}.py": text for name, text in files.items()}})
     return scan_app(repo.path, app_path)
 

@@ -33,20 +33,38 @@ log = logging.getLogger(__name__)
 FAILED = "the code could not be checked because of a fault in the scan"
 NO_APP = ("no FastAPI app was found; set appPath to the file with a line such as "
           "app = FastAPI()")
+OTHER_FRAMEWORK = "only FastAPI apps can be moved by this version, and this app uses {}"
 NO_REQUIREMENTS = ("requirements.txt is missing: it must be in the folder of the app or in one "
                    "above it")
 NOT_FOUND = ("imports {}, which is not found from the folder with requirements.txt, so the app "
              "would not start")
 BAD_NAME = "cannot be imported because of the name {}, so the app would not start"
+NOT_LISTED = ("imports {}, which is neither part of Python nor named in requirements.txt; check "
+              "that another package brings it")
+ONLY_WINDOWS = "uses {}, which works only on Windows, and this plan runs Linux"
 OUTSIDE = ("adds to the app, but {} does not import it, so this part would be missing after the "
            "move")
 EXISTING = "is part of an Azure Functions configuration, which the move would replace"
 RESERVED = "has the name {}, which Azure Functions needs for itself"
 SHOWN = 5                   # apps listed when there are several
-# Packages that are imported under another name than their own.
+# Packages that are imported under another name than their own. The names of some start
+# with this one: opencv-python, opencv-python-headless.
 IMPORTED_AS = {"jwt": "pyjwt", "yaml": "pyyaml", "jose": "python-jose", "magic": "python-magic",
                "dotenv": "python-dotenv", "multipart": "python-multipart", "git": "gitpython",
-               "github": "pygithub", "telegram": "python-telegram-bot", "docx": "python-docx"}
+               "github": "pygithub", "telegram": "python-telegram-bot", "docx": "python-docx",
+               "PIL": "pillow", "bs4": "beautifulsoup4", "cv2": "opencv", "sklearn": "scikit-learn",
+               "skimage": "scikit-image", "dateutil": "python-dateutil", "attr": "attrs",
+               "OpenSSL": "pyopenssl", "Crypto": "pycryptodome", "nacl": "pynacl",
+               "fitz": "pymupdf", "bson": "pymongo", "gridfs": "pymongo", "zmq": "pyzmq",
+               "MySQLdb": "mysqlclient", "grpc": "grpcio", "slugify": "python-slugify",
+               "decouple": "python-decouple", "socketio": "python-socketio",
+               "pptx": "python-pptx", "ldap": "python-ldap", "dns": "dnspython",
+               "serial": "pyserial", "pkg_resources": "setuptools"}
+# FastAPI brings these itself, and that it is missing is a finding of its own.
+WITH_FASTAPI = {"fastapi", "starlette", "pydantic", "pydantic_core", "anyio", "typing_extensions",
+                "annotated_types"}
+WINDOWS = {"pythoncom", "pywintypes", "winreg", "winsound", "msvcrt", "wmi", "_winapi"}
+FRAMEWORK = re.compile(rb"^[ \t]*(?:from|import)[ \t]+(fastapi|flask|django)\b", re.MULTILINE)
 # Methods that add something to an app.
 ADDS = {"get", "post", "put", "patch", "delete", "options", "head", "trace", "api_route", "route",
         "add_api_route", "add_route", "include_router", "mount", "middleware", "add_middleware",
@@ -100,7 +118,7 @@ def _scan_app(repo: Repo, app_path: str | None) -> AppScan:
     code.forget(settings.defaults)
     problems += _reserved_names(repo, layout, entry)
     problems += _added_outside(repo, layout, entry, app_object, code)
-    checks = [(problems, settings.warnings), _unopened(repo, layout),
+    checks = [(problems, settings.warnings), _unopened(repo, layout), _libraries(repo, layout),
               check_code(code, settings.defaults, f"{layout.module}.{app_object}")]
     if layout.requirements:
         checks.append(check_requirements(repo, layout.requirements))
@@ -135,12 +153,21 @@ def _find_app(repo: Repo, app_path: str | None) -> tuple[str | None, str, list[P
     if len(apps) == 1:
         return *apps[0], []
     if not apps:
-        return None, "", [("", None, NO_APP), *broken]
+        return None, "", [("", None, _no_app(repo, place)), *broken]
     names = ", ".join(f"{path} ({name})" for path, name in apps[:SHOWN])
     more = f" and {len(apps) - SHOWN} more" if len(apps) > SHOWN else ""
     advice = ("only one can be moved, so appPath must name a file with one app"
               if len({path for path, _ in apps}) == 1 else "set appPath to the right file")
     return None, "", [("", None, f"several FastAPI apps were found: {names}{more}; {advice}")]
+
+
+def _no_app(repo: Repo, place: str) -> str:
+    """Why there is no app: with another framework, appPath would not help."""
+    used = {found.decode().title() for path in repo.under(place, repo.python)
+            for found in FRAMEWORK.findall(repo.read(path) or b"")}
+    if not used or "Fastapi" in used:
+        return NO_APP
+    return OTHER_FRAMEWORK.format(" and ".join(sorted(used)))
 
 
 def _apps_in(path: str, tree: ast.Module) -> list[str]:
@@ -287,12 +314,18 @@ def _is_local(repo: Repo, root: str, name: str, packages: Iterable[str]) -> bool
     if base in repo.links or {f"{base}.py", f"{base}/__init__.py"} & repo.python:
         return True
     # A folder without __init__.py, or code in another place, does not hide a library.
-    package = IMPORTED_AS.get(top, canonicalize_name(top))
-    if top in sys.stdlib_module_names or package in packages:
+    if top in sys.stdlib_module_names or _package(top) in packages:
         return False
     # `import weaviate` comes from weaviate-client, but not when a folder here has the name.
-    similar = any(name.startswith(f"{package}-") for name in packages)
-    return base in repo.packages or top in repo.modules and not similar
+    return base in repo.packages or top in repo.modules and not _has_similar(top, packages)
+
+
+def _package(top: str) -> str:
+    return IMPORTED_AS.get(top, canonicalize_name(top))
+
+
+def _has_similar(top: str, packages: Iterable[str]) -> bool:
+    return any(name.startswith(f"{_package(top)}-") for name in packages)
 
 
 # What would break: around the code
@@ -307,6 +340,25 @@ def _unopened(repo: Repo, layout: _Layout) -> Places:
         else:
             blockers.append((path, None, UNREADABLE))
     return blockers, warnings
+
+
+def _libraries(repo: Repo, layout: _Layout) -> Places:
+    """What the app imports from outside that Linux does not have, or that nothing installs."""
+    text = read_requirements(repo, layout.requirements) if layout.requirements else None
+    packages, blockers, missing = package_names(text or ""), [], {}
+    for path, module in sorted(layout.files.items()):
+        tree = repo.tree(path)
+        for wanted in _imports(tree, Source(path, module, tree).package):
+            if not wanted.needed or wanted.relative or _is_local(repo, layout.root, wanted.name,
+                                                                 packages):
+                continue
+            top = wanted.name.split(".")[0]
+            if top in WINDOWS or top.startswith("win32"):
+                blockers.append((path, wanted.line, ONLY_WINDOWS.format(top)))
+            elif (text is not None and top not in sys.stdlib_module_names | WITH_FASTAPI
+                    and _package(top) not in packages and not _has_similar(top, packages)):
+                missing.setdefault(top, (path, wanted.line, NOT_LISTED.format(top)))
+    return blockers, list(missing.values())
 
 
 def _reserved_names(repo: Repo, layout: _Layout, entry: str) -> list[Place]:

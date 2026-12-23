@@ -59,6 +59,27 @@ def test_no_app_asks_for_app_path(repo, files):
     assert (blocker.path, blocker.line) == ("", None)
 
 
+@pytest.mark.parametrize("files, name", [
+    ({"main.py": "from flask import Flask\napp = Flask(__name__)\n"}, "Flask"),
+    ({"shop/wsgi.py": "from django.core.wsgi import get_wsgi_application\n"}, "Django"),
+    ({"a.py": "import flask\n", "old.py": "import flask\nprint 'x'\n"}, "Flask"),
+])
+def test_an_app_that_is_not_made_with_fastapi(repo, files, name):
+    repo({"requirements.txt": "flask\ndjango\n", **files})
+    result = scan_app(repo.path)
+    what = result.blockers[0].what
+    assert result.entry is None and name in what and "only FastAPI apps" in what
+    assert "appPath" not in "".join(b.what for b in result.blockers)
+
+
+@pytest.mark.parametrize("files", [
+    {"main.py": "from flask import Flask\n", "api.py": "from fastapi import FastAPI\n"},
+    {"main.py": "import flask_cors\n"}, {"tests/web.py": "import flask\n"}])
+def test_a_repository_that_may_still_have_a_fastapi_app(repo, files):
+    repo(files)
+    assert "appPath" in scan_app(repo.path).blockers[0].what
+
+
 def test_several_apps_are_listed_up_to_five(repo):
     repo({f"s{n}/main.py": APP for n in range(7)})
     result = scan_app(repo.path)
@@ -414,6 +435,17 @@ BLOCKERS = [
     ("from fastapi_utils import tasks\n", 3, "fastapi_utils"),
     ("import asyncio\nasyncio.create_subprocess_exec('x')\n", 4, "program"),
     ("from arq import create_pool\n", 3, "arq"),
+    ("from concurrent.futures import ThreadPoolExecutor\npool = ThreadPoolExecutor()\n", 4,
+     "threads"),
+    ("from concurrent.futures import *\nclass Jobs:\n    pool = ThreadPoolExecutor(4)\n", 5,
+     "threads"),
+    ("import concurrent.futures as cf\nclass Jobs:\n    def __init__(self):\n"
+     "        self.pool = cf.ThreadPoolExecutor()\njobs = Jobs()\n", 6, "threads"),
+    # only on Windows
+    *[(f"import {name}\n", 3, "only on Windows") for name in (
+        "win32com.client", "win32api", "win32con", "pythoncom", "pywintypes", "winreg", "winsound",
+        "msvcrt", "wmi")],
+    ("def f():\n    from win32com import client\n", 4, "win32com"),
     # connections and start or stop
     ("import socketio\nsocketio.AsyncServer()\n", 4, "WebSocket"),
     ("app.router.lifespan_context = print\n", 3, "starts or stops"),
@@ -433,6 +465,16 @@ BLOCKERS = [
     ("URL = 'sqlite:///./shop.db'\n", 3, "SQLite"),
     ("name = 'x'\nURL = f'sqlite+aiosqlite:///{name}'\n", 4, "SQLite"),
     ("import os\nos.getenv('URL', 'sqlite://')\n", 4, "keeps data in SQLite"),
+    ("from tinydb import TinyDB\nTinyDB('never-copy.json')\n", 4, "TinyDB, in a file"),
+    ("import tinydb\ndef f():\n    tinydb.TinyDB('/tmp/never-copy')\n", 5, "TinyDB"),
+    ("import shelve\ndef f():\n    with shelve.open('never-copy') as d: ...\n", 5, "shelve"),
+    ("import chromadb\nchromadb.PersistentClient(path='never-copy')\n", 4, "Chroma"),
+    ("from duckdb import connect\nconnect('never-copy.duckdb')\n", 4, "DuckDB, in a file"),
+    ("import duckdb\nduckdb.connect(database='never-copy.duckdb')\n", 4, "DuckDB"),
+    ("import duckdb\ndef f(path):\n    duckdb.connect(path)\n", 5, "DuckDB"),
+    *[(f"from {name} import *\n{use}('a')\n", 4, "in a file") for name, use in (
+        ("tinydb", "TinyDB"), ("shelve", "open"), ("duckdb", "connect"),
+        ("chromadb", "PersistentClient"))],
     ("def f(url):\n    a = url.startswith('sqlite')\n    return url == 'sqlite'\n", 4,
      "has code for SQLite"),
     ("def f():\n    with open('a.txt', 'w') as f: ...\n", 4, "file"),
@@ -502,6 +544,12 @@ BLOCKERS = [
     ("import redis\nHOST = 'localhost'\nredis.Redis(HOST)\n", 5, "localhost"),
     ("import redis\nHOST = None\nif app:\n    HOST = 'localhost'\nredis.Redis(HOST)\n", 7,
      "localhost"),
+    ("URL = 'postgresql://localhost/app'\nURL = URL.replace('ql:', 'ql+asyncpg:')\n", 3,
+     "database"),
+    ("import redis\nHOST = 'localhost'\nHOST = HOST.strip().lower() + ':6379'\n"
+     "redis.Redis(HOST)\n", 6, "localhost"),
+    ("URL = 'postgres://localhost/app'\nURL = URL.replace('s:', 'sql:') if app else URL\n", 3,
+     "database"),
     # data in memory
     ("sessions = {}\ndef login(user):\n    sessions[user] = 1\n", 5, "sessions"),
     ("sessions: dict = dict()\ndef out(user):\n    del sessions[user]\n", 5, "sessions"),
@@ -562,6 +610,13 @@ BLOCKERS = [
      "        cls.items[1] = t\n", 7, "items"),
     ("class Store:\n    items = {}\ndef add(t):\n    Store.items[1] = t\n", 6, "items"),
     ("class Store:\n    count = 0\n    def add(self):\n        Store.count += 1\n", 6, "count"),
+    *[(f"import asyncio\njobs = asyncio.{kind}()\nasync def f():\n    await jobs.put(1)\n", 6,
+       "jobs") for kind in ("Queue", "LifoQueue", "PriorityQueue")],
+    *[(f"from queue import {kind}\njobs: {kind} = {kind}()\ndef f():\n    jobs.put_nowait(1)\n",
+       6, "jobs") for kind in ("Queue", "LifoQueue", "PriorityQueue", "SimpleQueue")],
+    ("from asyncio import *\njobs = Queue()\nasync def f():\n    await jobs.put(1)\n", 6, "jobs"),
+    ("import queue\napp.state.jobs = queue.Queue()\ndef f(request):\n"
+     "    request.app.state.jobs.put(1)\n", 6, "jobs"),
     ("count = 0\ndef f():\n    global count\n    count += 1\n", 6, "count"),
     ("def f():\n    global client\n    client = 1\n", 5, "client"),
 ]
@@ -585,7 +640,12 @@ def test_a_lifespan_blocks(repo):
 
 @pytest.mark.parametrize("code", [
     "import threading\nlock = threading.Lock()\nlocal = threading.local()\n",
-    "from concurrent.futures import ThreadPoolExecutor\nThreadPoolExecutor()\n",
+    "import duckdb\nduckdb.connect()\nduckdb.connect(':memory:')\nduckdb.connect(':memory:x')\n"
+    "duckdb.connect(database='md:shop')\nduckdb.sql('select 1')\n",
+    "from other import TinyDB, connect\nTinyDB('a')\nconnect('b')\n",
+    "import asyncio, queue\nasync def f():\n    jobs = asyncio.Queue()\n    await jobs.put(1)\n"
+    "    done = queue.Queue()\n    done.put(1)\n",
+    "try:\n    import winreg\n    import win32api\nexcept ImportError:\n    winreg = None\n",
     "import multiprocessing\nfrom multiprocessing import cpu_count as c\n"
     "multiprocessing.cpu_count(), c()\n",
     "class Thread: ...\nThread()\n",
@@ -722,12 +782,19 @@ def test_or_and_the_second_argument_are_the_same_warning(repo):
     assert len(texts) == 1
 
 
+CONDITION = "os.getenv('SKIP') or redis.Redis(host='localhost').ping()"
+
+
 @pytest.mark.parametrize("code", [
     "import redis\nredis.Redis(host='localhost')\n",
     "import os, redis\nredis.Redis(host='localhost') or os.getenv('DB_HOST')\n",
     "import os\nURL = os.getenv('DB') and 'redis://localhost'\n",
     "import os\nURL = app.title or 'redis://localhost'\n",
     "import os, redis\nr = print(os.getenv('A')) or redis.Redis(host='localhost')\n",
+    *[f"import os, redis\n{code}\n" for code in (
+        f"if {CONDITION}: ...", f"if not ({CONDITION}): ...", f"while app and ({CONDITION}): ...",
+        f"x = 1 if {CONDITION} else 2", f"assert {CONDITION}", f"x = not ({CONDITION})",
+        f"x = [y for y in 'ab' if {CONDITION}]")],
 ])
 def test_an_address_that_no_setting_replaces_stays_a_blocker(repo, code):
     result = scan(repo, code)
@@ -799,9 +866,69 @@ def test_every_way_to_change_data(repo, method):
     assert places(result.blockers) == [("main.py", 5)]
 
 
+STORE = ("class Store:\n    def __init__(self):\n        self.items = {}\n"
+         "    def keep(self, k):\n        self.items[k] = 1\n")        # it changes in line 7
+
+
+@pytest.mark.parametrize("fill", [
+    "app.state.store = Store()\n",
+    "def make():\n    return Store()\napp.state.store = make()\n",
+    "def make():\n    made = Store()\n    made.items\n    return made\napp.state.store = make()\n",
+    "def make():\n    return Store()\nstore = make()\napp.state.store = store\n",
+    "def make():\n    return Store()\ndef again():\n    return make()\napp.state.store = again()\n",
+    "async def make():\n    return Store()\n"
+    "async def go(app):\n    app.state.store = await make()\n",
+    "class Made:\n    @classmethod\n    def make(cls):\n        return Store()\n"
+    "app.state.store = Made.make()\n",
+    "def go(app):\n    def make():\n        return Store()\n    store = make()\n"
+    "    app.state.store = store\n",
+])
+def test_an_object_that_is_put_into_the_app_is_followed(repo, fill):
+    result = scan(repo, STORE + fill + "def f(request):\n    request.app.state.store.keep(1)\n")
+    assert places(result.blockers) == [("main.py", 7)] and "items" in result.blockers[0].what
+
+
+@pytest.mark.parametrize("made, change", [
+    ("return Store()", "items['a'] = 1"), ("return Store()", "items.pop(1)"),
+    ("return {}", "pop(1)"), ("made = []\n    return made", "append(1)")])
+def test_what_a_factory_puts_into_the_app_is_followed_from_outside(repo, made, change):
+    result = scan(repo, "from store import make\napp.state.store = make()\ndef f(request):\n"
+                        f"    request.app.state.store.{change}\n",
+                  store="class Store:\n    def __init__(self):\n        self.items = {}\n"
+                        f"def make():\n    {made}\n")
+    assert places(result.blockers) == [("main.py", 6)] and "store" in result.blockers[0].what
+
+
+def test_factories_that_call_each_other_end(repo):
+    code = "def a():\n    return b()\ndef b():\n    return a()\napp.state.store = a()\n"
+    assert scan(repo, code).blockers == []
+
+
 def test_changed_data_is_reported_once(repo):
     result = scan(repo, "seen = []\ndef f():\n    seen.append(1)\n    seen.append(2)\n")
     assert places(result.blockers) == [("main.py", 5)]
+
+
+@pytest.mark.parametrize("code, line", [
+    ("@app.on_event('startup')\ndef start():\n    app.x = ThreadPoolExecutor()\n", 6),
+    ("def start():\n    app.x = ThreadPoolExecutor()\napp.add_event_handler('startup', start)\n",
+     5),
+    ("async def life(app):\n    with ThreadPoolExecutor() as pool:\n        yield\n"
+     "app.include_router(APIRouter(lifespan=life))\n", 5),
+    ("def start():\n    app.x = ThreadPoolExecutor()\nAPIRouter(on_startup=[start])\n", 5),
+])
+def test_a_pool_of_threads_made_at_the_start(repo, code, line):
+    result = scan(repo, "from concurrent.futures import ThreadPoolExecutor\n" + code)
+    assert [b.line for b in result.blockers if "threads" in b.what] == [line]
+    assert result.warnings == []
+
+
+def test_a_pool_of_threads_made_with_the_app(repo):
+    repo({"requirements.txt": "fastapi", "main.py":
+          "from concurrent.futures import ThreadPoolExecutor\nfrom fastapi import FastAPI\n"
+          "def create():\n    app = FastAPI()\n    app.pool = ThreadPoolExecutor()\n"
+          "    return app\napp = create()\n"})
+    assert places(scan_app(repo.path).blockers) == [("main.py", 5)]
 
 
 def test_the_same_blocker_on_two_lines_is_reported_twice(repo):
@@ -919,6 +1046,15 @@ def test_a_fault_in_the_scan_is_a_blocker(repo, monkeypatch, caplog):
     ("import asyncio\nloop = asyncio.get_event_loop()\nloop.create_task(app)\n", 5, "answer"),
     ("import asyncio\nasyncio.get_running_loop().create_task(app)\n", 4, "answer"),
     ("from starlette.background import BackgroundTask\nBackgroundTask(print)\n", 4, "answer"),
+    *[(f"from concurrent.futures import {kind}\ndef f():\n    with {kind}() as pool:\n"
+       "        return list(pool.map(print, 'ab'))\n", 5, "waits for") for kind in (
+        "ThreadPoolExecutor", "ProcessPoolExecutor")],
+    ("import asyncio\nasync def f():\n"
+     "    await asyncio.get_running_loop().run_in_executor(None, print)\n", 5, "waits for"),
+    ("import asyncio\nloop = asyncio.get_event_loop()\ndef f():\n"
+     "    loop.run_in_executor(None, print)\n", 6, "waits for"),
+    ("import never_listed.part\nfrom never_listed import x\n", 3, "imports never_listed, which"),
+    ("def f():\n    import nowhere\n", 4, "requirements.txt"),
     ("from starlette.config import Config\n", 3, "starlette"),
     ("import importlib\nimportlib.import_module('x')\n", 4, "could not be checked"),
     ("__import__('x')\n", 3, "could not be checked"),
@@ -960,6 +1096,9 @@ def test_a_fault_in_the_scan_is_a_blocker(repo, monkeypatch, caplog):
     ("import os\nurl = os.getenv('A') or os.environ.get('B') or 'redis://localhost'\n", 4,
      "setting A is"),
     ("import os, redis\nr = os.getenv('DB') or redis.Redis(host='localhost')\n", 4, "DB"),
+    # not in a condition: there it is no default
+    ("import os\nif os.getenv('SKIP') or app:\n    HOST = os.getenv('A') or 'localhost'\n", 5,
+     "setting A is"),
     ("import decouple\n", 3, "decouple"),
     ("from environs import Env\n", 3, "environs"),
     ("from dynaconf import Dynaconf\n", 3, "dynaconf"),
@@ -1093,6 +1232,37 @@ def test_findings_are_sorted_and_unique(repo):
                   )
     assert places(result.blockers) == [("a.py", 1), ("a.py", 2), ("a.py", 3)]
     assert places(result.warnings) == [("main.py", 5), ("main.py", 6)]
+
+
+def test_imports_that_requirements_explain(repo):
+    result = scan(repo, "import PIL, bs4, cv2, dateutil.parser, dotenv, jose, jwt, sklearn, yaml\n"
+                        "import google.cloud.storage, psycopg2, flask_cors, Crypto\n"
+                        "import anyio, pydantic, starlette, typing_extensions, os.path, tomllib\n"
+                        "from . import other\nimport other\n"
+                        "try:\n    import nowhere\nexcept ImportError: ...\n"
+                        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import nobody\n",
+                  other="x = 1\n")
+    listed = {w.what.split()[1].rstrip(",") for w in result.warnings if "imports" in w.what}
+    assert listed == {"PIL", "bs4", "cv2", "dateutil", "dotenv", "jose", "jwt", "sklearn", "yaml",
+                      "google", "psycopg2", "flask_cors", "Crypto"}
+    repo({"requirements.txt": "fastapi\npillow\nbeautifulsoup4\nopencv-contrib-python\n"
+                              "python-dateutil\npython-dotenv\npython-jose[cryptography]\nPyJWT\n"
+                              "scikit-learn\nPyYAML\ngoogle-cloud-storage\npsycopg2-binary\n"
+                              "Flask-Cors\npycryptodome\n"})
+    assert [w.what for w in scan_app(repo.path).warnings if "imports" in w.what] == []
+
+
+def test_an_import_without_a_list_of_packages(repo):
+    repo({"main.py": APP + "import nowhere\n"})
+    result = scan_app(repo.path)
+    assert result.warnings == [] and "requirements.txt is missing" in result.blockers[0].what
+
+
+def test_the_example_apps_give_no_other_finding():
+    apps = {name: scan_app(ORDERS.parent / name) for name in ("orders-app", "stock-app", "web-app")}
+    assert [w for scan in apps.values() for w in scan.warnings] == []
+    assert places(apps["stock-app"].blockers) == [("app/main.py", 5)]      # the scheduler
+    assert apps["orders-app"].blockers == [] and "appPath" in apps["web-app"].blockers[0].what
 
 
 def test_our_own_example_is_clear():
