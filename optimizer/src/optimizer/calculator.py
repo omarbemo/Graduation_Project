@@ -4,8 +4,9 @@ It never decides. Its figures are printed in the report as they are.
 """
 from collections.abc import Callable
 
-from optimizer.models import Option, ReviewItem, VmLoad
-from optimizer.prices import HOURS_PER_MONTH
+from optimizer.functions_cost import INSTANCE_CORES, vm_load_cost
+from optimizer.models import AppScan, Finding, Option, ReviewItem, VmLoad
+from optimizer.prices import HOURS_PER_MONTH, FunctionPrices, NoPrice
 from optimizer.sizes import VmSize, vm_sizes
 
 HourlyPrice = Callable[[str, str, bool, str], float]   # size, region, windows, currency
@@ -18,15 +19,14 @@ LABELS = {"cpu": "CPU", "memory": "memory", "network": "network"}
 SHRINK_OR_SAME = (0.25, 0.5, 1)
 SAME_OR_GROW = (1, 2)
 MOST_RESIZES = 6
-# A VM counts as unused below all three: the busy CPU and the busiest CPU in cores,
-# and the network as a share of what its size can send.
+# A VM counts as unused when its busy CPU is below the first figure and its busiest
+# CPU at most the second, both in cores, and its network is below the third, a share
+# of what its size can send.
 UNUSED_P95_CORES = 3          # CPU percent times vCPUs: 3 is 0.03 of one core busy
 UNUSED_MAX_CORES = 2
 UNUSED_NETWORK = 0.02
-
-
-class NoPrice(LookupError):
-    """No price for the current size: nothing can be compared with it."""
+MOVE_MEMORY = (512, 2048)     # MB of the Function instances a VM's app is tried on
+MOST_FINDINGS = 5             # of the blockers or warnings named in one option
 
 
 def under_pressure(load: VmLoad) -> bool:
@@ -44,8 +44,10 @@ def is_unused(item: ReviewItem) -> bool:
             and load.network_p95_mbps < size.network_mbps * UNUSED_NETWORK)
 
 
-def vm_options(item: ReviewItem, hourly: HourlyPrice) -> list[Option]:
-    """`keep` first, then the resizes that fit, cheapest first, then turning it off."""
+def vm_options(item: ReviewItem, hourly: HourlyPrice, scan: AppScan | None = None,
+               function_prices: FunctionPrices | None = None) -> list[Option]:
+    """`keep` first, then the resizes that fit, cheapest first, then turning it off,
+    then moving its app to Azure Functions."""
     sizes = vm_sizes()
     current = sizes[item.vm_size]
     current_price = _price(item, current, hourly)
@@ -74,7 +76,8 @@ def vm_options(item: ReviewItem, hourly: HourlyPrice) -> list[Option]:
 
     resizes.sort(key=lambda o: (not o.fits, o.monthly_cost, o.target))
     off = [_shutdown(item, keep)] if is_unused(item) else []
-    return [keep, *resizes[:MOST_RESIZES], *off]
+    moves = _moves(item, current, keep, scan, function_prices)
+    return [keep, *resizes[:MOST_RESIZES], *off, *moves]
 
 
 def _price(item: ReviewItem, size: VmSize, hourly: HourlyPrice) -> float | None:
@@ -82,7 +85,7 @@ def _price(item: ReviewItem, size: VmSize, hourly: HourlyPrice) -> float | None:
     windows = item.windows and not item.own_windows_license
     try:
         price = hourly(size.name, item.region, windows, item.currency)
-    except LookupError:
+    except NoPrice:
         return None
     return price if price > 0 else None
 
@@ -156,12 +159,63 @@ def _resize(item: ReviewItem, current: VmSize, target: VmSize,
 
 
 def _shutdown(item: ReviewItem, keep: Option) -> Option:
+    in_memory = []
+    if round(item.load.memory_p99, 1) > PRESSURE:     # idle CPU, but not surely idle
+        in_memory = [f"{item.load.memory_p99:.1f}% of its memory is in use, "
+                     "so something may still be running on it"]
     return Option(
         id="shutdown", action="shutdown", target="turned off", vcpus=0, memory_gib=0,
         monthly_cost=0, saving=keep.monthly_cost, expected={}, limits={}, fits=True,
         assumptions=[*_cost_assumptions(item),
                      "the disks and IP addresses still cost money until they are deleted",
-                     "the VM must be stopped and deallocated, not only stopped from inside"])
+                     "the VM must be stopped and deallocated, not only stopped from inside",
+                     *in_memory])
+
+
+def _moves(item: ReviewItem, current: VmSize, keep: Option, scan: AppScan | None,
+           prices: FunctionPrices | None) -> list[Option]:
+    """None without the code, the prices and the CPU figures a cost is worked out from."""
+    load = item.load
+    if (scan is None or prices is None or load.cpu_avg is None or load.cpu_max is None
+            or under_pressure(load)):
+        return []
+    return [_move(item, current, keep, scan, prices, memory) for memory in MOVE_MEMORY]
+
+
+def _move(item: ReviewItem, current: VmSize, keep: Option, scan: AppScan,
+          prices: FunctionPrices, memory: int) -> Option:
+    cheap, expensive = vm_load_cost(item.load.cpu_avg, item.load.cpu_max, current.vcpus,
+                                    memory, prices)
+    problems = _findings(scan.blockers)
+    if expensive > keep.monthly_cost:
+        problems.append("in the expensive case it costs more than today")
+    used = current.memory_gib * item.load.memory_p99 / 100
+    gib = memory / 1024
+    return Option(
+        id=f"functions:flex-{memory}", action="migrate",
+        target=f"Azure Functions (Flex Consumption, {memory} MB)",
+        vcpus=INSTANCE_CORES[memory], memory_gib=int(gib) if gib.is_integer() else gib,
+        monthly_cost=expensive, saving=round(keep.monthly_cost - expensive, 2),
+        best_saving=round(keep.monthly_cost - cheap, 2),
+        expected={}, limits={}, fits=not problems, problems=problems,
+        assumptions=[
+            "the cost depends on how often the app is called; "
+            "the expensive case is shown first",
+            "the free monthly amounts are shared by the whole subscription",
+            f"the VM uses {used:.1f} GiB of memory in all; "
+            f"whether the app fits in {memory} MB must be tested first",
+            *_findings(scan.warnings)])
+
+
+def _findings(findings: list[Finding]) -> list[str]:
+    """What the code showed, each with its place. A large app can have hundreds."""
+    texts = []
+    for finding in findings[:MOST_FINDINGS]:
+        place = finding.path + (f", line {finding.line}" if finding.line else "")
+        texts.append(f"the code: {finding.what}" + (f" ({place})" if place else ""))
+    if len(findings) > MOST_FINDINGS:
+        texts.append(f"and {len(findings) - MOST_FINDINGS} more")
+    return texts
 
 
 def _cost_assumptions(item: ReviewItem) -> list[str]:

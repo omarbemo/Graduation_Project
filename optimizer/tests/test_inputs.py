@@ -445,3 +445,17 @@ def test_without_a_window_there_are_no_days(read):
     del payload["metrics"]
     item = read(payload)
     assert (item.first_day, item.last_day) == (None, None)
+
+
+def test_reads_where_the_app_is_and_who_may_call_it(read):
+    plain = read(vm_payload())
+    assert (plain.app_path, plain.functions_auth) == (None, "function")
+    item = read(vm_payload(appPath="backend/app/main.py", functionsAuth="anonymous"))
+    assert (item.app_path, item.functions_auth) == ("backend/app/main.py", "anonymous")
+    assert read(vm_payload(functionsAuth=None, appPath="")).functions_auth == "function"
+
+
+@pytest.mark.parametrize("auth", ["Anonymous", "admin", "", True, ["anonymous"]])
+def test_a_functions_auth_that_must_be_guessed_stops_the_run(read, auth):
+    with pytest.raises(ValueError, match="web-vm-01.*functionsAuth"):
+        read(vm_payload(functionsAuth=auth))

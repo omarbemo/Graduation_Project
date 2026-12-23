@@ -21,11 +21,12 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from mini_rag.doc_index import Passage
-from optimizer.calculator import HourlyPrice, NoPrice, vm_options
+from optimizer.calculator import HourlyPrice, vm_options
 from optimizer.decision import (check_decision, correction, plain_quote, printable,
                                 read_reply, start_messages)
 from optimizer.models import (CHANGES, CitedReason, CodeFiles, Decision, Option, Outcome,
                               Reason, ReviewItem, ReviewResult, RunResult)
+from optimizer.prices import NoPrice
 
 log = logging.getLogger(__name__)
 

@@ -17,6 +17,13 @@ class FunctionPrices:
     execution: float                       # one execution
 
 
+class NoPrice(LookupError):
+    """The price list has no price for what was asked.
+
+    Its own class, so that a KeyError from a bug is not reported as a missing price.
+    """
+
+
 @lru_cache(maxsize=256)
 def query_prices(odata_filter: str, currency: str) -> tuple:
     """Fetch all pages. Cached for the life of the process."""
@@ -39,7 +46,7 @@ def query_prices(odata_filter: str, currency: str) -> tuple:
 
 
 def vm_hourly(size: str, region: str, windows: bool, currency: str) -> float:
-    """Cheapest pay-as-you-go price per hour. Raises LookupError if there is none."""
+    """Cheapest pay-as-you-go price per hour. Raises NoPrice if there is none."""
     items = query_prices(
         f"serviceName eq 'Virtual Machines' and armRegionName eq '{region}' "
         f"and armSkuName eq '{size}' and priceType eq 'Consumption'", currency)
@@ -51,13 +58,13 @@ def vm_hourly(size: str, region: str, windows: bool, currency: str) -> float:
         and not re.search("Spot|Low Priority", i["skuName"])
     ]
     if not matches:
-        raise LookupError(f"No pay-as-you-go price for {size} in {region}")
+        raise NoPrice(f"No pay-as-you-go price for {size} in {region}")
     return min(matches)
 
 
 # From `function_unit_price` of the estimator on the Migration branch, Flex only.
 def function_prices(region: str, currency: str) -> FunctionPrices:
-    """What running a function costs. Raises LookupError when a price is missing."""
+    """What running a function costs. Raises NoPrice when a price is missing."""
     items = query_prices(
         f"serviceName eq 'Functions' and armRegionName eq '{region}'", currency)
 
@@ -69,11 +76,14 @@ def function_prices(region: str, currency: str) -> FunctionPrices:
                     or meter not in i["meterName"] or i["retailPrice"] <= 0):
                 continue
             # The price is for "10" or "1 GB Second" at a time.
-            number, scale = re.match(r"\s*([\d.]+)\s*([KM]?)", i["unitOfMeasure"]).groups()
+            amount = re.match(r"\s*(\d+(?:\.\d+)?)\s*([KM]?)", i["unitOfMeasure"])
+            if not amount:
+                continue
+            number, scale = amount.groups()
             units = float(number) * {"": 1, "K": 1e3, "M": 1e6}[scale]
             found.append(round(i["retailPrice"] / units, 12))     # no float dust
         if not found:
-            raise LookupError(f"No '{meter}' price for Flex Consumption in {region}")
+            raise NoPrice(f"No '{meter}' price for Flex Consumption in {region}")
         return max(found)
 
     return FunctionPrices(gb_second=unit_price("Execution Time"),

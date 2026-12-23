@@ -16,6 +16,7 @@ from optimizer.code_files import find_files
 from optimizer.decision import start_messages
 from optimizer.inputs import load_request
 from optimizer.knowledge import load_sources
+from optimizer.prices import NoPrice
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 NAMES = ["web-vm-01", "shop-vm-02", "api-vm-03", "orders-vm-04", "files-vm-05",
@@ -34,7 +35,10 @@ PRICES = {"D2": .096, "D4": .192, "D8": .384}
 
 
 def hourly(size, region, windows, currency):
-    return PRICES[size.removeprefix("Standard_")[:2]]
+    series = size.removeprefix("Standard_")[:2]
+    if series not in PRICES:
+        raise NoPrice(size)
+    return PRICES[series]
 
 
 class Index:
@@ -257,7 +261,7 @@ def test_prices_cannot_be_reached(world, capsys, monkeypatch):
 
 def test_a_size_without_a_price_is_left_to_the_review(world, capsys, monkeypatch):
     def none(*args):
-        raise LookupError("no price")
+        raise NoPrice("no price")
     monkeypatch.setattr(cli, "vm_hourly", none)
     assert world.run() == 0
     assert "web-vm-01: needs_review" in capsys.readouterr().out

@@ -1,8 +1,9 @@
 import pytest
 
 from builders import vm
-from optimizer.calculator import NoPrice, is_unused, under_pressure, vm_options
-from optimizer.models import VmLoad
+from optimizer.calculator import is_unused, under_pressure, vm_options
+from optimizer.models import AppScan, Finding, VmLoad
+from optimizer.prices import FunctionPrices, NoPrice
 
 PRICES = {
     "Standard_D4s_v5": .192, "Standard_D2s_v5": .096, "Standard_D8s_v5": .384,
@@ -15,7 +16,7 @@ NO_BILL = "list price for 730 hours, not your bill"
 def price_list(prices):
     def hourly(size, region, windows, currency):
         if size not in prices:
-            raise LookupError(f"no price for {size}")
+            raise NoPrice(f"no price for {size}")
         return prices[size]
 
     return hourly
@@ -226,3 +227,114 @@ def test_whole_cores_stay_whole_numbers():
     """The prompt prints them: "4 vCPUs", not "4.0 vCPUs"."""
     keep = vm_options(vm(), hourly)[0]
     assert (str(keep.vcpus), str(keep.memory_gib)) == ("4", "16")
+
+
+@pytest.mark.parametrize("error", [KeyError("size"), LookupError("a bug")])
+def test_a_bug_in_the_prices_is_not_taken_for_a_missing_price(error):
+    def hourly(*args):
+        raise error
+
+    with pytest.raises(type(error)) as raised:
+        vm_options(vm(), hourly)
+    assert raised.value is error
+
+
+@pytest.mark.parametrize("memory, said", [(80, False), (80.04, False), (91.5, True)])
+def test_turning_off_a_vm_that_holds_much_in_memory_says_so(memory, said):
+    off = vm_options(vm(cpu=0.4, cpu_max=0.5, network=1, memory=memory), hourly)[-1]
+    text = f"{memory:.1f}% of its memory is in use, so something may still be running on it"
+    assert (off.id, text in off.assumptions) == ("shutdown", said)
+
+
+# --- moving to Azure Functions ---
+
+FUNCTIONS = FunctionPrices(gb_second=0.000026, execution=0.0000004)
+CLEAR = AppScan(entry="main.py", module="main", app_object="app", files=["main.py"])
+MOVES = ["functions:flex-512", "functions:flex-2048"]
+
+
+def quiet(**changes):
+    return vm(**{"cpu": 4, "cpu_avg": 2, "cpu_max": 6, **changes})
+
+
+def moves(item=None, scan=CLEAR, prices=FUNCTIONS):
+    options = vm_options(item or quiet(), hourly, scan, prices)
+    return [o for o in options if o.action == "migrate"]
+
+
+def found(count, line=7):
+    return [Finding(path=f"app/{n}.py", line=line, what=f"problem {n}") for n in range(count)]
+
+
+def test_a_move_to_functions_has_the_expensive_case_as_its_cost():
+    small, large = moves()
+    assert [small.id, large.id] == MOVES
+    assert small.target == "Azure Functions (Flex Consumption, 512 MB)"
+    assert large.target == "Azure Functions (Flex Consumption, 2048 MB)"
+    assert (small.monthly_cost, small.saving, small.best_saving) == (32.52, 107.64, 140.16)
+    assert large.monthly_cost == 135.01
+    assert small.fits and large.fits and small.problems == large.problems == []
+    assert small.expected == small.limits == {}
+    assert (str(small.vcpus), str(small.memory_gib)) == ("0.25", "0.5")
+    assert (str(large.vcpus), str(large.memory_gib)) == ("1", "2")
+
+
+def test_a_move_says_what_its_figures_rest_on():
+    small, large = moves()
+    assert small.assumptions == [
+        "the cost depends on how often the app is called; the expensive case is shown first",
+        "the free monthly amounts are shared by the whole subscription",
+        "the VM uses 4.2 GiB of memory in all; whether the app fits in 512 MB must be "
+        "tested first"]
+    assert "fits in 2048 MB" in large.assumptions[-1]
+
+
+def test_a_move_that_may_cost_more_does_not_fit():
+    small, large = moves(quiet(cpu_max=30))
+    assert (small.monthly_cost, large.monthly_cost) == (173.38, 272.71)
+    for option in (small, large):
+        assert not option.fits
+        assert option.problems == ["in the expensive case it costs more than today"]
+
+
+def test_moves_come_after_turning_off():
+    ids = [o.id for o in vm_options(vm(cpu=0.4, cpu_avg=0.2, cpu_max=0.5, network=1),
+                                    hourly, CLEAR, FUNCTIONS)]
+    assert ids[-3:] == ["shutdown", *MOVES]
+
+
+def test_a_blocker_keeps_a_move_from_fitting():
+    scan = AppScan(blockers=[Finding(path="app/jobs.py", line=3, what="starts a thread"),
+                             Finding(path="db.py", what="uses SQLite"),
+                             Finding(path="", what="no FastAPI app was found")])
+    for option in moves(scan=scan):
+        assert not option.fits
+        assert option.problems == ["the code: starts a thread (app/jobs.py, line 3)",
+                                   "the code: uses SQLite (db.py)",
+                                   "the code: no FastAPI app was found"]
+
+
+def test_only_five_blockers_are_named():
+    small = moves(quiet(cpu_max=30), AppScan(blockers=found(120)))[0]
+    assert len(small.problems) == 7
+    assert small.problems[4:] == ["the code: problem 4 (app/4.py, line 7)", "and 115 more",
+                                  "in the expensive case it costs more than today"]
+
+
+@pytest.mark.parametrize("count, last", [(5, "the code: problem 4 (app/4.py, line 7)"),
+                                         (8, "and 3 more")])
+def test_warnings_are_assumptions_and_do_not_block(count, last):
+    small = moves(scan=CLEAR.model_copy(update={"warnings": found(count)}))[0]
+    assert small.fits and small.assumptions[-1] == last
+    assert len(small.assumptions) == 3 + min(count, 6)
+
+
+@pytest.mark.parametrize("item, scan, prices", [
+    (quiet(cpu_max=None), CLEAR, FUNCTIONS),
+    (quiet(cpu_avg=None), CLEAR, FUNCTIONS),
+    (quiet(), None, FUNCTIONS),
+    (quiet(), CLEAR, None),
+    (quiet(memory=81), CLEAR, FUNCTIONS),
+])
+def test_no_move_without_code_figures_and_room(item, scan, prices):
+    assert moves(item, scan, prices) == []

@@ -1,7 +1,8 @@
 import pytest
 
 from optimizer import prices
-from optimizer.prices import FunctionPrices, function_prices, query_prices, vm_hourly
+from optimizer.prices import (FunctionPrices, NoPrice, function_prices, query_prices,
+                              vm_hourly)
 
 
 @pytest.fixture(autouse=True)
@@ -71,7 +72,7 @@ def test_waits_and_retries_on_429(fake_api, monkeypatch):
 
 def test_no_price_raises_lookup_error(fake_api):
     fake_api([])
-    with pytest.raises(LookupError, match="Standard_X"):
+    with pytest.raises(NoPrice, match="Standard_X"):
         vm_hourly("Standard_X", "eastus", False, "USD")
 
 
@@ -122,5 +123,14 @@ def test_function_prices_are_for_one_gb_second_and_one_execution(fake_api):
 ])
 def test_a_missing_function_meter_raises_lookup_error(fake_api, rows):
     fake_api(rows)
-    with pytest.raises(LookupError, match="nowhere"):
+    with pytest.raises(NoPrice, match="nowhere"):
+        function_prices("nowhere", "USD")
+
+
+@pytest.mark.parametrize("unit", ["GB Second", "", "per 10"])
+def test_a_unit_without_a_number_is_a_missing_price(fake_api, unit):
+    rows = [{**row, "unitOfMeasure": unit} if "Execution Time" in row["meterName"] else row
+            for row in FLEX]
+    fake_api(rows)
+    with pytest.raises(NoPrice, match="Execution Time"):
         function_prices("nowhere", "USD")

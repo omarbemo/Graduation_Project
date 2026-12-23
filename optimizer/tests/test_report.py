@@ -9,6 +9,7 @@ import pytest
 from builders import VM_ID, vm
 from optimizer.calculator import vm_options
 from optimizer.models import CitedReason, CodeFiles, FileRef, ReviewResult, RunResult
+from optimizer.prices import NoPrice
 from optimizer.report import write_json, write_pdf
 
 PRICES = {"Standard_D4s_v5": .192, "Standard_D2s_v5": .096, "Standard_D8s_v5": .384}
@@ -17,7 +18,7 @@ URL = "https://learn.microsoft.com/azure/advisor/rules?a=1&b=2"
 
 def hourly(size, region, windows, currency):
     if size not in PRICES:
-        raise LookupError(size)
+        raise NoPrice(size)
     return PRICES[size]
 
 

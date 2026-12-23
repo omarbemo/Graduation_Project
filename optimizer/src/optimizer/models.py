@@ -26,6 +26,8 @@ class ReviewItem(BaseModel):
     own_windows_license: bool = False      # such a VM is priced like Linux
     user_facing: bool | None = None        # None: unknown, treated as True
     repo_path: Path | None = None
+    app_path: str | None = None            # the app's folder or file inside the repository
+    functions_auth: Literal["function", "anonymous"] = "function"   # who may call a moved app
     monthly_cost: float | None = None      # None: no usable bill
     currency: str = "USD"
     hours_of_data: float = 0

@@ -8,6 +8,7 @@ from builders import FAILS, VM_ID, Scripted, vm
 from mini_rag.doc_index import Passage
 from optimizer.graph import Deps, build_graph, review_all
 from optimizer.models import CodeFiles, FileRef
+from optimizer.prices import NoPrice
 
 PRICES = {"Standard_D4s_v5": .192, "Standard_D2s_v5": .096}
 QUOTE = "P95 of CPU and Outbound Network utilization at 40% or lower"
@@ -30,7 +31,7 @@ def hourly(size, region, windows, currency):
     if region == "nowhere":
         raise RuntimeError("price service down at /home/someone")
     if size not in PRICES:
-        raise LookupError(size)
+        raise NoPrice(size)
     return PRICES[size]
 
 

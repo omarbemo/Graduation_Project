@@ -8,6 +8,7 @@ from optimizer.calculator import vm_options
 from optimizer.decision import (check_decision, correction, plain_quote, read_reply,
                                 start_messages)
 from optimizer.models import Decision, Reason
+from optimizer.prices import NoPrice
 
 PRICES = {"Standard_D4s_v5": .192, "Standard_D2s_v5": .096, "Standard_F2s_v2": .0846,
           "Standard_D8s_v5": .384}
@@ -40,7 +41,7 @@ passages = [
 
 def hourly(size, region, windows, currency):
     if size not in PRICES:
-        raise LookupError(size)
+        raise NoPrice(size)
     return PRICES[size]
 
 

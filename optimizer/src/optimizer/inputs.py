@@ -92,6 +92,13 @@ def _read_resource(resource: dict, folder: Path) -> ReviewItem:
     windows, own_license, notes = _read_os(properties)
     repo = resource.get("repoPath")
     user_facing = resource.get("userFacing")
+    app_path = resource.get("appPath")
+    auth = resource.get("functionsAuth")
+    auth = "function" if auth is None else auth
+    if auth not in ("function", "anonymous"):
+        # A guess could open an app to everyone.
+        raise ValueError(f"resource {fields['name']}: functionsAuth must be "
+                         "'function' or 'anonymous'")
 
     return ReviewItem(
         id=fields["id"], name=fields["name"], type=fields["type"],
@@ -101,6 +108,8 @@ def _read_resource(resource: dict, folder: Path) -> ReviewItem:
         windows=windows, own_windows_license=own_license, notes=notes,
         user_facing=user_facing if isinstance(user_facing, bool) else None,
         repo_path=folder / repo if isinstance(repo, str) and repo else None,
+        app_path=app_path if isinstance(app_path, str) and app_path else None,
+        functions_auth=auth,
         unsupported=_why_unsupported(resource, size, hardware_size),
         raw=resource)
 
