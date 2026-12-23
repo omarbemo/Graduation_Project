@@ -26,8 +26,8 @@ Check: `rg --version` must print a version. Without `rg`, every locate call fail
 ### Install and test
 
 ```bash
-git clone https://github.com/omarbemo/resource_locator.git
-cd resource_locator/resource_locator    # the locator is one of the folders in this repository
+git clone https://github.com/omarbemo/Graduation_Project.git
+cd Graduation_Project/resource_locator  # the locator is one of the folders in this repository
 uv sync                 # creates .venv and installs app + dev dependencies
 uv run pytest -q        # expect: 215 passed, 2 skipped, 2 deselected
 ```

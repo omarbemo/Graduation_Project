@@ -115,7 +115,7 @@ for testing only. For production, GLM or a frontier model (one of the strongest 
 will be connected.
 
 1. Clone this repository. As long as this branch is not merged into `main`, name it:
-   `git clone -b azure-cost-optimizer https://github.com/omarbemo/resource_locator.git`
+   `git clone -b azure-cost-optimizer https://github.com/omarbemo/Graduation_Project.git`
 2. Copy `resource_locator/.env.example` to `resource_locator/.env` and put your key on the
    `GROQ_API_KEY=` line. Git ignores that file.
 3. Download the guidance pages and build the index. The first time, this also downloads the two
