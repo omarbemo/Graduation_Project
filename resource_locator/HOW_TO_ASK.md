@@ -126,7 +126,7 @@ If the AI could not find an answer within 15 steps, `answer` says "I could not f
 - **A harmless error at the end:** with `--rag` you may see a message that starts with `Exception ignored ... QdrantClient.__del__ ... ImportError: sys.meta_path is None`. The database complains while Python closes. The answer above it is complete.
 - **Privacy:** the parts of the repo the AI reads are sent to NVIDIA to answer. That is fine for public repos. Think twice before using a private or company repo.
 - **Without Mini-RAG:** remove `--rag`. The AI then finds files by listing folders and searching words only.
-- **Other AI providers:** `--llm groq` uses Groq (needs `GROQ_API_KEY` in `.env` and `--with langchain-groq` instead of the NVIDIA connector). Groq's free account allows only 7,000 tokens per minute, which is too small for long files. See the README, section 2.
+- **Other AI providers:** `--llm groq` uses Groq (needs `GROQ_API_KEY` in `.env` and `--with langchain-groq` instead of the NVIDIA connector). Groq's free account allows only 8,000 tokens per minute, which is too small for long files. See the README, section 2.
 - **OpenRouter:** `--llm openrouter` uses OpenRouter (needs `OPENROUTER_API_KEY` in `.env` and `--with langchain-openai` instead of the NVIDIA connector). A free account allows only 50 requests a day, and a free service may keep what it is sent, so use only made-up code there. See the README, section 2.
 - **Choosing an NVIDIA model:** add `--model <id>`. NVIDIA retires models often. `nvidia/nemotron-3-ultra-550b-a55b` and `z-ai/glm-5.3-flash` were tested and work. `mistralai/mistral-large-4-1t-a52b` does not.
 

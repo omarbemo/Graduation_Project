@@ -8,7 +8,7 @@ What each field looks like, with a complete example, is in
 For all resources:
 
 - [ ] **Hourly usage.** Can you send the CPU and network value for each hour of the last 7 days, and not only the average, lowest and highest value?
-  The sample file has one summary for the whole period. Without a value for each hour we cannot see that a VM is quiet at night, so the option "turn off a VM at night and on weekends" waits for this answer.
+  The sample file that we got from you (not in this repository) has one summary for the whole period. Without a value for each hour we cannot see that a VM is quiet at night, so the option "turn off a VM at night and on weekends" waits for this answer.
 - [ ] **7 days of data.** Can every VM and every Function app come with at least 7 days, with one sample per hour? The sample file has 3 hours, which is too little for any advice.
 - [ ] **How the samples come.** How far apart are they? And if an hour had no use, does it come as 0 or not at all?
   We work out the time between two samples from their number, and we need at least 84 of them. If quiet hours are left out, an app that is used little can look as if it has too little data. Samples more than one hour apart look the same as missing hours, so the program reads them as hourly samples with gaps.
@@ -46,8 +46,9 @@ For Function apps:
 - [ ] Measure the decisions on all fourteen examples. The numbers in `optimizer/README.md` cover the first seven only.
 - [ ] Choose the production model (GLM or a frontier model, one of the strongest models that exist) and the contract, including what it says about customer code. Then measure it with `evaluate`. OpenRouter is connected (`--llm openrouter`). The free services are used for testing only.
 - [ ] Review the instructions to the model again with the production model, on examples that were not used before. They were adjusted while testing with small, free models.
-- [ ] Try a local model (`--llm ollama`). Customer code should not go to an outside service, and this path has not been tested.
+- [ ] Try a local model (`--llm ollama`), for customers whose code must not go to an outside service. This path has not been tested.
 - [ ] Limit `repoPath` to one folder before the program is offered through a web address. Today it can name any folder on the computer.
+- [ ] A file of the app with `secret` in its name is not opened, and that is only a warning. It should rule a move out, or a person should confirm it (`optimizer/src/optimizer/code_scan.py`).
 - [ ] When a service's daily limit is used up, stop at once and say so. Today the program waits and asks again, for every resource (`optimizer/src/optimizer/waiting.py`).
 
 Waiting for the backend team: "turn off a VM at night and on weekends".

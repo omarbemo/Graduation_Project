@@ -12,7 +12,8 @@ and names the code files to look at or adds the new files for a move.
 
 ![The workflow in nine steps. Code checks the data, scans the app's code and calculates the options. Mini-RAG searches Microsoft's guidance. The AI model picks an option and code checks the answer, with at most 3 tries. For another size, turning off or a move to a VM, the resource locator then finds the related files. For a move to Azure Functions, the AI model reads the app's code: if it finds a problem, the search and the decision start again without that move, and if not, code writes the new files. At the end, code writes the report, also for the results keep, not enough data and needs a person.](docs/images/workflow.png)
 
-The backend, which collects the data from Azure, sends one JSON file. Steps 1 to 8 run for
+The backend, which collects the data from Azure, is another team's program and not in this repository. It sends one
+JSON file. Steps 1 to 8 run for
 one resource at a time. Step 9 runs once, at the end.
 
 1. **Check the data** (code): is this a resource the program supports, with at least 7 days of
@@ -24,7 +25,7 @@ one resource at a time. Step 9 runs once, at the end.
 4. **Search Microsoft's guidance** (Mini-RAG): find passages with the rules for these options,
    and passages that say when not to follow them.
 5. **Decide** (AI model): pick one option and quote the passages as reasons.
-6. **Check the answer** (code): is each quote really in its passage, was every number and
+6. **Check the answer** (code): is each quote really in its passage, was every number in digits and
    date given to the model, and may this option be chosen? If not, the model is told what is
    wrong. It gets at most 3 tries.
 7. One of these two, for a proposed change:
@@ -101,7 +102,8 @@ built with LangGraph, a library that connects steps into a graph.
   answers one question at a time, and code checks each answer.
 - **The locator has an agent in it.** Here the model chooses its own next step. It can read a
   file, search for a text or list a folder, as often as it needs, up to a limit of 25 steps
-  (15 when the resource's name is in no file). It cannot change anything.
+  (15 when neither the resource's name nor a pattern that builds it is in the files). It cannot change
+  anything.
 
 ## Quick start
 
@@ -112,7 +114,8 @@ for a test, but it has [small daily limits](optimizer/README.md#set-up). The fre
 for testing only. For production, GLM or a frontier model (one of the strongest models that exist)
 will be connected.
 
-1. Clone this repository.
+1. Clone this repository. As long as this branch is not merged into `main`, name it:
+   `git clone -b azure-cost-optimizer https://github.com/omarbemo/resource_locator.git`
 2. Copy `resource_locator/.env.example` to `resource_locator/.env` and put your key on the
    `GROQ_API_KEY=` line. Git ignores that file.
 3. Download the guidance pages and build the index. The first time, this also downloads the two
@@ -128,8 +131,9 @@ uv run --extra groq python -m optimizer run examples/resources.json --out out --
 The report is `optimizer/out/report.pdf`. If a run wrote the files of a move, the next run needs
 another `--out` folder, so that they never mix.
 
-With `--llm groq`, data about the resources and parts of their code are sent to Groq. See
-[what leaves your computer](optimizer/README.md#what-leaves-your-computer). The input format, the
+With `--llm groq`, data about the resources and code from their folders are sent to Groq. Before a move to Azure
+Functions that is all the Python code of the app, and not every password in it is hidden. So use a free service only
+with made-up data. See [what leaves your computer](optimizer/README.md#what-leaves-your-computer). The input format, the
 limits and all commands are also in [`optimizer/README.md`](optimizer/README.md).
 
 ## Measured results
@@ -153,10 +157,7 @@ The locator and Mini-RAG can also be used on their own. See
 
 ## Authors
 
-- **Omar Bassam:** Mini-RAG and the resource locator.
-- **omartarek2423:** the first LangGraph workflow for VM costs, with live Azure prices and the
-  PDF report, and the `Migration` branch: the method that prices a load on Azure Functions, the
-  generator for the files of a move, the steps of a move, the settings form and the example
-  `orders-app`.
-
-The optimizer joins both.
+- **Omar Bassam:** Mini-RAG, the resource locator, and the optimizer, which joins the work of both authors.
+- **omartarek2423:** on the `Lnagraph` branch, the first LangGraph workflow for VM costs, with live Azure prices, the
+  PDF report and the method that prices a load on Azure Functions. On the `Migration` branch, the generator for the
+  files of a move, the steps of a move, the settings form and the example `orders-app`.

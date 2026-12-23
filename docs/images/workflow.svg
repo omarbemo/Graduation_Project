@@ -19,7 +19,7 @@
 <circle cx="146" cy="436" r="23" fill="#12304A"/>
 <text x="146" y="444" font-size="22" fill="#FFFFFF" font-weight="700" text-anchor="middle" >2</text>
 <text x="190" y="417" font-size="23" fill="#12304A" font-weight="700" text-anchor="start" >Scan the code</text>
-<text x="190" y="446" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Only if its code is given. Finds anything that would break in a</text>
+<text x="190" y="446" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Only if its code is given. Looks for what would break in a</text>
 <text x="190" y="471" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >move, such as background jobs. It never runs the code.</text>
 <rect x="725.6" y="395" width="62.4" height="28" rx="14" fill="#12304A" stroke="none" stroke-width="0" />
 <text x="756.8" y="414" font-size="14" fill="#FFFFFF" font-weight="700" text-anchor="middle" >CODE</text>
@@ -30,7 +30,7 @@
 <text x="146" y="592" font-size="22" fill="#FFFFFF" font-weight="700" text-anchor="middle" >3</text>
 <text x="190" y="565" font-size="23" fill="#12304A" font-weight="700" text-anchor="start" >Calculate the options</text>
 <text x="190" y="594" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Keep, another size, turn off, or move. For each one: the live</text>
-<text x="190" y="619" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Azure price, the saving, and whether it is safe.</text>
+<text x="190" y="619" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Azure price, the saving, and whether it fits the limits.</text>
 <rect x="725.6" y="543" width="62.4" height="28" rx="14" fill="#12304A" stroke="none" stroke-width="0" />
 <text x="756.8" y="562" font-size="14" fill="#FFFFFF" font-weight="700" text-anchor="middle" >CODE</text>
 <path d="M454 640V666" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
@@ -60,7 +60,7 @@
 <text x="146" y="1048" font-size="22" fill="#FFFFFF" font-weight="700" text-anchor="middle" >6</text>
 <text x="190" y="1009" font-size="23" fill="#12304A" font-weight="700" text-anchor="start" >Check the answer</text>
 <text x="190" y="1038" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Is every quote really in the documents? Did the AI invent any</text>
-<text x="190" y="1063" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >numbers? Is the chosen option safe?</text>
+<text x="190" y="1063" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >numbers? Does the chosen option fit the limits?</text>
 <rect x="725.6" y="987" width="62.4" height="28" rx="14" fill="#12304A" stroke="none" stroke-width="0" />
 <text x="756.8" y="1006" font-size="14" fill="#FFFFFF" font-weight="700" text-anchor="middle" >CODE</text>
 <text x="190" y="1088" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >If not, the AI is told what is wrong and tries again.</text>
@@ -132,7 +132,7 @@
 <path d="M1175 294H1204" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
 <rect x="912" y="968" width="262" height="68" rx="12" fill="#FFFFFF" stroke="#00785F" stroke-width="2.5" />
 <text x="1043.0" y="997" font-size="19" fill="#00785F" font-weight="700" text-anchor="middle" >KEEP</text>
-<text x="1043.0" y="1021" font-size="16" fill="#4A6076" font-weight="400" text-anchor="middle" >today's setup is right</text>
+<text x="1043.0" y="1021" font-size="16" fill="#4A6076" font-weight="400" text-anchor="middle" >the AI chose today's setup</text>
 <path d="M805 1002H842" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
 <path d="M858 1002H902" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
 <path d="M911 1002l-13 -8v16z" fill="#8CA0B3"/>
@@ -145,7 +145,8 @@
 <path d="M911 1080l-13 -8v16z" fill="#8CA0B3"/>
 <path d="M1175 1080H1204" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
 <text x="1043.0" y="1138" font-size="16" fill="#4A6076" font-weight="400" text-anchor="middle" >or: resource not supported,</text>
-<text x="1043.0" y="1159" font-size="16" fill="#4A6076" font-weight="400" text-anchor="middle" >no price or no guidance found</text>
+<text x="1043.0" y="1159" font-size="16" fill="#4A6076" font-weight="400" text-anchor="middle" >no price or no guidance found,</text>
+<text x="1043.0" y="1180" font-size="16" fill="#4A6076" font-weight="400" text-anchor="middle" >the code changed, or an error</text>
 <path d="M1204 294V1636H816" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
 <path d="M806 1636l13 -8v16z" fill="#8CA0B3"/>
 <text x="1012" y="1624" font-size="17" fill="#12304A" font-weight="700" text-anchor="middle" >every result goes into the report</text></svg>

@@ -87,8 +87,11 @@ ones in [`examples/expected.json`](examples/expected.json). It works only in a c
 repository:
 
 ```bash
-uv run --extra groq python -m optimizer evaluate --llm groq --runs 3 --out out/evaluation
+uv run --extra groq python -m optimizer evaluate --llm groq --runs 1 --out out/evaluation
 ```
+
+`--runs` says how many times to review them all. More runs show how much the answers vary. Three runs in one day are
+more than a free account at Groq or OpenRouter allows.
 
 It prints one line per resource and run, and one total per run. The files it leaves in `--out`
 are those of the last run. The exit code is 0 whatever the count is.
@@ -100,7 +103,8 @@ up to 6 times in each of these attempts.
 
 **Calls for one resource.** A decision takes at most 3 calls. Reading the code before a move takes
 at most 2. If the move is then ruled out, there is one more decision with at most 3 calls. The
-file search has its own limit of 25 steps, or 15 when the resource's name is in no file.
+file search has its own limit of 25 steps, or 15 when neither the resource's name nor a pattern that builds it
+is in the files.
 
 ## What the program writes
 
@@ -306,7 +310,9 @@ for Function apps:
   having 0 hours of data and gets "not enough data".
 - **At least 84 samples.** Every metric except `MemoryWorkingSet` needs its `sampleCount`. A figure from
   fewer samples counts as missing.
-- **At most one hour between two samples.** Longer gaps are read as missing hours.
+- **At most one hour between two samples, and at least one minute.** Longer gaps are read as missing hours. With
+  shorter ones, the network of a VM is not checked and a Function app gets "not enough data".
+- A metric with `"available": false` is ignored, as if it were missing.
 - **Figures must be JSON numbers**, here and in `costs`. A figure in quotes, such as `"70.08"`, counts as
   missing, and no message says that the quotes are the reason.
 
@@ -440,7 +446,8 @@ The scan rules a move out if it finds, for example:
 - WebSockets, or code that runs when the app starts or stops,
 - SQLite or another database in a file (TinyDB, `shelve`, Chroma, DuckDB), or files written to the disk,
 - a database address on the same machine that no setting can change,
-- data or a queue that the app keeps in memory and that a request changes,
+- data or a queue that the app keeps in memory and that a request changes. If the variable has `cache` in its name,
+  this is only a warning,
 - a module that only Windows has, such as `winreg` or `win32com`, because the new app runs on Linux. An
   import inside `try` with `except ImportError` is allowed. One behind `if os.name == "nt"` is not,
 - an existing `function_app.py` or `host.json`,
@@ -456,6 +463,9 @@ see, such as a request that takes over 230 seconds. Each problem it names must p
 "No problems" counts only if it is the whole answer. If the model names a problem but its quote or file
 cannot be found, an empty list in its next answer does not count as "no problems" either. If the model
 finds a problem, or if the code could not be checked, the move is ruled out and the model decides again.
+
+One exception: a file of the app with `secret` in its name, such as `secrets.py`, is never opened. The report
+then only warns that it was not checked, and the move can still be chosen. Read that file yourself.
 
 Before the files are written, the scan runs once more. If the code changed in the meantime, the result
 is "needs a person".
@@ -490,7 +500,8 @@ subscription ID is left out or shown as `hidden`.
 
 **Before a move to Azure Functions, the code check sends the app's code:** the whole text of the
 Python file with the app and of every file in the repository that it imports, directly or through
-another file, up to 120,000 characters. Only this is hidden first:
+another file, with the paths of these files. If the text of the files is more than 120,000 characters,
+nothing is sent and the move is ruled out. Only this is hidden first:
 
 - this resource's own subscription ID, and any ID that stands behind `/subscriptions/`,
 - logins inside web addresses (`https://user:password@host`),
@@ -504,8 +515,9 @@ another file, up to 120,000 characters. Only this is hidden first:
 
 **Everything else is sent.** So a password is still sent if it stands under another name
 (`STRIPE = "..."`), only in a comment, inside a longer text, or in a call without a name
-(`login("admin", "...")`). If a file cannot be searched for passwords, no code is sent and the move is
-ruled out.
+(`login("admin", "...")`). The search does not know every way to write code either: in `passwords.append("...")` or
+`for password in ("...", "...")` nothing is hidden. If a file cannot be searched for passwords, no code is sent and
+the move is ruled out.
 
 **For another size, turning off or a move to a VM, with a `repoPath`, the file search sends:**
 
@@ -524,7 +536,8 @@ that line are sent first, before the model reads any file.
 **What is never read:** files with the names `.env*`, `*.pem`, `*.key`, `*.pfx`, `*secret*`,
 `local.settings.json` or `appsettings*.json`, files that are not text, files over 1 MB, and links.
 
-**For customer code, use a local model (`--llm ollama`).** That path has not been tested.
+**For customer code, use a local model (`--llm ollama`)**, as long as there is no contract with a service that
+covers such code. That path has not been tested.
 
 To other services: Microsoft's price service gets region, VM size and currency. The guidance pages come
 from Microsoft Learn and the search models from Hugging Face. The document search itself runs on your
@@ -543,8 +556,8 @@ About the advice:
   be about another kind of VM. A quote can even leave out the word "Don't" before it, which reverses
   its meaning. **A person must read the quotes** before acting.
 - **A real figure can be used for the wrong point.** The code checks that every figure and
-  date in a reason was given to the model, not that it is used for what it measures. **Read the
-  reasons.**
+  date in a reason was given to the model, not that it is used for what it measures. A number written as a
+  word, such as "half", is not checked. **Read the reasons.**
 - **Disks are not checked.** Another size can allow fewer data disks and less disk speed.
   Check both before you resize.
 - Only the 16 VM sizes in

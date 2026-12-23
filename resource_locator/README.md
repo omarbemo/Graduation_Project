@@ -76,7 +76,7 @@ Model notes from testing:
 - `qwen/qwen3.8-27b` works.
 - `openai/gpt-oss-120b` and `gpt-oss-20b` fail with `tool_use_failed`. They try native tool calls, which our plain-text protocol doesn't use (see section 9).
 - The script's default Groq model is `qwen/qwen3.8-27b`. Pass `--model` to use another one from `--list-models`.
-- The free tier allows only 7,000 input tokens per minute on `qwen/qwen3.8-27b`. Long files (for example notebooks) go over it and Groq answers `413 Request too large`. `LOCATOR_MAX_PROMPT_TOKENS` (section 5) keeps each call smaller, and the script waits out `429` rate limits, but a long file can still need more room than that allows. Use Option B for those.
+- A free account allows 8,000 tokens a minute, 200,000 tokens a day and 100 requests a day for each model (seen on 2026-12-23). Long files (for example notebooks) go over it and Groq answers `413 Request too large`. `LOCATOR_MAX_PROMPT_TOKENS` (section 5) keeps each call smaller, and the script waits out `429` rate limits, but a long file can still need more room than that allows. Use Option B for those.
 
 ### Option B: NVIDIA API catalog (hosted, larger limits)
 
@@ -89,7 +89,7 @@ Model notes from testing:
    ```
 
 Model notes from testing (December 2026; NVIDIA retires models often, so list the current ones with `curl -H "Authorization: Bearer $NVIDIA_API_KEY" https://integrate.api.nvidia.com/v1/models`):
-- The default is `nvidia/nemotron-3-ultra-550b-a55b`. It follows the JSON protocol and answered a test question about a notebook correctly, with sources. It takes about 15 s per reply.
+- The default is `nvidia/nemotron-3-ultra-550b-a55b`. It follows the JSON protocol and answered a test question about a notebook correctly, with sources. It takes about 15 s per reply. On 2026-12-23 it needed minutes.
 - `z-ai/glm-5.3-flash` also follows the protocol.
 - `mistralai/mistral-large-4-1t-a52b` does not work: it puts its reply in a reasoning field and leaves the content empty.
 - Older ids such as `meta/llama-3.3-70b-instruct` and the NVIDIA-hosted `openai/gpt-oss-120b` are retired (`410 Gone`).
@@ -328,8 +328,8 @@ The `resource` shape is our backend's resource JSON (see `tests/locator/fixtures
 | `LOCATOR_REPO_ROOT` | API (`/locate`, `/ask`, `/review`) | required; allowed parent folder for `repo_path` |
 | `LOCATOR_CRITIQUE_ENABLED` | `/review` | must be `1` to enable Critique (off by default, see section 7) |
 | `LOCATOR_CRITIQUE_BIN` | `/review` | optional path to the `critique` binary |
-| `GROQ_API_KEY` | `scripts/demo.py` and `scripts/ask.py` only | read from `.env` |
-| `LOCATOR_MAX_PROMPT_TOKENS` | `/locate`, `/ask`, `scripts/*` | optional cap on input tokens per model call (estimated at 3 characters per token). Older tool output is replaced by a short note, oldest first, and the newest one is cut if still too big. Set it for small rate limits, for example `3500` on Groq's free tier (7000 input tokens per minute). Unset means no cap |
+| `GROQ_API_KEY`, `NVIDIA_API_KEY`, `OPENROUTER_API_KEY` | `scripts/demo.py`, `scripts/ask.py` and the optimizer | read from `.env`; only the one for the chosen `--llm` is needed |
+| `LOCATOR_MAX_PROMPT_TOKENS` | `/locate`, `/ask`, `scripts/*` | optional cap on input tokens per model call (estimated at 3 characters per token). Older tool output is replaced by a short note, oldest first, and the newest one is cut if still too big. Set it for small rate limits, for example `3500` on Groq's free tier (8,000 tokens a minute). Unset means no cap |
 | `LOCATOR_RAG` | API, `scripts/*` | `1` turns on the Mini-RAG semantic retriever (off by default, see section 6b) |
 | `LOCATOR_RAG_INDEX_DIR` | Mini-RAG | index folder, default `~/.cache/ai_service_locator/rag` |
 | `LOCATOR_RAG_EMBEDDER` | Mini-RAG | `onnx` (default, local) or `cohere` |
@@ -480,6 +480,7 @@ The output parser was written against a hand-made sample marked ASSUMED (`tests/
 ```
 ai_service/
   main.py               FastAPI app factory: create_app(llm=..., retriever=...)
+  llm.py                the model providers: make_llm()
   locator/
     models.py           ResourceContext, Evidence, FileCandidate, LocatorResult
     anchors.py          resource -> search terms + file globs
@@ -493,7 +494,7 @@ ai_service/
     ask.py              ask(): read-only Q&A over a repo
     review.py           Critique wrapper
     api.py              /locate, /ask and /review routes
-scripts/demo.py         try the locator locally with fake / Groq / Ollama models
+scripts/demo.py         try the locator locally with a fake or a real model
 scripts/ask.py          ask a question about a repo from the command line
 scripts/index_repo.py   build or delete the Mini-RAG index for a repo
 spikes/repowise_spike.md  research notes: Repowise + Critique

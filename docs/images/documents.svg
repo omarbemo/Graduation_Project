@@ -92,5 +92,5 @@
 <text x="84" y="1102" font-size="18" fill="#12304A" font-weight="700" text-anchor="start" >Why it is found</text>
 <text x="290" y="1102" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >It has the same meaning, and it shares words such as “adopted”</text>
 <text x="84" y="1140" font-size="18" fill="#12304A" font-weight="700" text-anchor="start" >What it changes</text>
-<text x="290" y="1140" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >A standby VM looks unused, and a simple rule would shrink it. With this passage</text>
-<text x="290" y="1166" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >the AI keeps it. In our test without the passage, the AI shrank it every time.</text></svg>
+<text x="290" y="1140" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >A standby VM looks unused, and a simple rule would shrink it. This</text>
+<text x="290" y="1166" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >passage tells the AI that such a VM can be quiet on purpose.</text></svg>
