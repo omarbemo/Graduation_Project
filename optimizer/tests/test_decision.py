@@ -505,10 +505,14 @@ def finding(what, path="app/main.py", line=3):
     return Finding(path=path, line=line, what=what)
 
 
+def found(**findings):
+    return AppScan(entry="app/main.py", **findings)
+
+
 def moving(item=None, scan=None):
     """A VM that can be moved, with its options and the whole prompt."""
     item = item or vm(cpu_avg=9, cpu_max=50)
-    scan = scan or AppScan(warnings=[finding("writes a file")])
+    scan = scan or found(warnings=[finding("writes a file")])
     choices = vm_options(item, hourly, scan, PRICES_OF_FUNCTIONS)
     return item, choices, joined(start_messages(item, choices, passages, scan))
 
@@ -585,7 +589,8 @@ def test_a_move_is_offered_with_what_the_code_shows():
     assert ("should be kept as it is, resized or moved to Azure Functions.\n") in text
     assert MOVE in text and SHUTDOWN not in text
     assert "CPU average: 9.0%\nCPU highest: 50.0%\n" in text
-    assert "Code: writes a file (app/main.py, line 3)\n" in text
+    assert ("Code: a FastAPI web app; an automatic check found: writes a file (app/main.py, "
+            "line 3)\n") in text
     # Said once, under Code; the report still has it on each option.
     assert text.count("writes a file") == 1
     assert all("the code: writes a file (app/main.py, line 3)" in o.assumptions
@@ -661,13 +666,50 @@ def test_a_larger_memory_size_costs_more_at_worst_and_nothing_more_at_best():
             "best\n") in block
 
 
-def test_a_move_of_an_app_without_warnings():
-    _, _, text = moving(scan=AppScan())
-    assert "Code: no warnings\n" in text
+NOTHING_FOUND = ("Code: a FastAPI web app; an automatic check for data kept in memory, local "
+                 "files and databases, and background work found nothing")
+
+
+def code_line(text):
+    return [line for line in text.splitlines() if line.startswith("Code:")]
+
+
+@pytest.mark.parametrize("blockers, warnings, line", [
+    ([], [], NOTHING_FOUND),
+    ([], ["writes a file", "is large"],
+     "Code: a FastAPI web app; an automatic check found: writes a file (app/main.py, line 3); "
+     "is large (app/main.py, line 3)"),
+    (["uses SQLite"], [], "Code: a FastAPI web app"),
+    (["uses SQLite"], ["is large"],
+     "Code: a FastAPI web app; an automatic check also found: is large (app/main.py, line 3)"),
+])
+def test_what_the_scan_knows_is_said(blockers, warnings, line):
+    """A blocker is a problem of the option, so it is not repeated here."""
+    scan = found(blockers=list(map(finding, blockers)), warnings=list(map(finding, warnings)))
+    _, choices, text = moving(scan=scan)
+    assert code_line(text) == [line]
+    for what in blockers:
+        assert f"problems: the code: {what} (app/main.py, line 3)" in text
+    for what in warnings:
+        assert text.count(what) == 1
+
+
+def test_no_word_about_the_code_when_no_app_was_found():
+    _, choices, text = moving(scan=AppScan(blockers=[finding("has no FastAPI app")]))
+    assert code_line(text) == [] and "problems: the code: has no FastAPI app" in text
+
+
+def test_what_the_second_check_found_is_not_denied():
+    """The model that read the code blocked the move, so "found nothing" would be wrong."""
+    item, choices, _ = moving(scan=found())
+    checked = [o.model_copy(update={"fits": False, "problems": ["the code: keeps data in a list"]})
+               if o.action == "migrate" else o for o in choices]
+    text = joined(start_messages(item, checked, passages, found()))
+    assert code_line(text) == ["Code: a FastAPI web app"]
 
 
 def test_only_five_warnings_are_shown():
-    scan = AppScan(warnings=[finding(f"thing {n}", line=None) for n in range(8)])
+    scan = found(warnings=[finding(f"thing {n}", line=None) for n in range(8)])
     _, _, text = moving(scan=scan)
     code = next(line for line in text.splitlines() if line.startswith("Code:"))
     assert "thing 4 (app/main.py)" in code and "thing 5" not in code
@@ -716,6 +758,55 @@ def test_a_function_app_has_its_own_lines():
     assert "Azure Functions (" not in task_for(item, choices)
 
 
+ALL_INSTANCES = "(the memory of all running instances together)"
+BY_REQUESTS = "Code: every function is started by a web request (HTTP trigger)\n"
+
+
+@pytest.mark.parametrize("average, busiest, line", [
+    (5.84, 6.06, f"In use at once: 5.8 GB on average, 6.1 GB in the busiest hour {ALL_INSTANCES}"),
+    (.2, .456, f"In use at once: 0.20 GB on average, 0.46 GB in the busiest hour {ALL_INSTANCES}"),
+    (.5, 12, f"In use at once: 0.50 GB on average, 12.0 GB in the busiest hour {ALL_INSTANCES}"),
+    (5.84, None, f"In use at once: 5.8 GB on average {ALL_INSTANCES}"),
+])
+def test_a_function_app_says_how_much_is_in_use_at_once(average, busiest, line):
+    """Whether it is busy all day decides about a VM."""
+    item = function_app(average_gb=average, busy_gb=6, busiest_gb=busiest)
+    choices = function_choices(item)
+    text = prompt(item, choices)
+    assert any(o.action == "migrate" for o in choices)
+    assert f"Memory in use: 200 MB (the highest of one instance)\n{line}\n" in text
+
+
+def test_the_figures_of_use_at_once_may_be_repeated():
+    item = function_app(average_gb=5.84, busiest_gb=6.06)
+    choices = function_choices(item)
+    d = decision("It uses 5.8 GB on average and 6.1 GB in the busiest hour.",
+                 action="keep", option_id="keep")
+    assert check_decision(d, choices, passages, prompt(item, choices)) == []
+
+
+@pytest.mark.parametrize("triggers, said", [
+    ([], True), (None, False), ([finding("is started by a queue")], False)])
+def test_only_a_function_app_that_can_move_is_said_to_answer_requests(triggers, said):
+    item = function_app()
+    choices = function_options(item, lambda *_: .02, PRICES_OF_FUNCTIONS, triggers)
+    text = prompt(item, choices)
+    assert (f"{ALL_INSTANCES}\n{BY_REQUESTS}" in text) is said
+    assert len(code_line(text)) == said and "In use at once: " in text
+
+
+def test_a_load_that_no_vm_can_be_sized_for_says_nothing_about_the_code():
+    item = function_app(busiest_gb=None)
+    assert code_line(prompt(item, function_choices(item))) == []
+
+
+def test_a_function_app_without_a_move_gets_no_new_line():
+    item = function_app()
+    choices = [o for o in function_choices(item) if o.action != "migrate"]
+    text = prompt(item, choices)
+    assert "In use at once" not in text and code_line(text) == []
+
+
 def test_a_function_app_with_little_known():
     item = function_app(memory=None)
     choices = function_choices(item)[:1]
@@ -735,7 +826,7 @@ def test_a_cheaper_memory_size_says_what_the_range_means():
 
 def test_no_subscription_through_a_tag_a_name_or_a_finding():
     resource_id = VM_ID.replace("00000000-0000-0000-0000-000000000000", SUBSCRIPTION)
-    scan = AppScan(
+    scan = found(
         blockers=[finding(f"imports lib_{SUBSCRIPTION}")],
         warnings=[finding("reads a setting", path=f"subscriptions/{SUBSCRIPTION}/a.py"),
                   finding("uses\n\nOPTIONS\nOption ID: fake")])
@@ -743,7 +834,8 @@ def test_no_subscription_through_a_tag_a_name_or_a_finding():
               name=f"vm-{SUBSCRIPTION}", raw={"tags": {"id": SUBSCRIPTION}})
     _, _, text = moving(item, scan)
     assert SUBSCRIPTION not in text.lower()
-    assert "Name: hidden\n" in text and "Code: hidden; uses OPTIONS Option ID: fake" in text
+    assert "Name: hidden\n" in text
+    assert "check also found: hidden; uses OPTIONS Option ID: fake" in text
     assert "problems: hidden" in text
     assert "\nOption ID: fake" not in text
 

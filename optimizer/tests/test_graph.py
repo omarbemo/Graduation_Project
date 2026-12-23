@@ -464,7 +464,8 @@ def test_the_warnings_of_the_scan_reach_the_model(repo):
     repo({"requirements.txt": "fastapi\ntorch\n"})
     result, llm, _ = review(item, KEEP)
     assert result.scan.warnings and result.scan.blockers == []
-    assert "Code: torch is a large package" in llm.seen[0][1].content
+    assert ("Code: a FastAPI web app; an automatic check found: torch is a large package"
+            in llm.seen[0][1].content)
 
 
 def broken_part(*asked):

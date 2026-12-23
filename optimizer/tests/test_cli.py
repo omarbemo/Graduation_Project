@@ -809,6 +809,22 @@ def test_the_tag_that_decides_reaches_the_model(name, tag):
     assert tag in request.content
 
 
+@pytest.mark.parametrize("name, facts", [
+    ("quotes-vm-10", ["Code: a FastAPI web app; an automatic check for data kept in memory, "
+                      "local files and databases, and background work found nothing"]),
+    ("stock-vm-11", ["Code: a FastAPI web app"]),
+    ("search-fn-14", ["In use at once: 5.8 GB on average, 6.1 GB in the busiest hour "
+                      "(the memory of all running instances together)",
+                      "Code: every function is started by a web request (HTTP trigger)"])])
+def test_what_an_expected_answer_rests_on_reaches_the_model(name, facts):
+    items, _ = examples()
+    item = items[name]
+    scan = scan_app(item.repo_path, item.app_path) if item.kind == "vm" else None
+    [_, request] = start_messages(item, options_of(item), [PASSAGE], scan)
+    assert [line for line in request.content.splitlines()
+            if line.startswith(("In use at once:", "Code:"))] == facts
+
+
 @pytest.mark.parametrize("name, files", [
     ("web-vm-01", {"infra/main.tf", ".github/workflows/deploy.yml"}),
     ("stock-vm-11", {"infra/main.tf"}),

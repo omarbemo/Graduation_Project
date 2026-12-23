@@ -15,7 +15,7 @@ from pydantic import BaseModel, ValidationError
 from mini_rag.doc_index import Passage
 from optimizer.calculator import AS_BUSY, finding_texts
 from optimizer.dates import dates, without_dates
-from optimizer.models import AppScan, Decision, Option, Reason, ReviewItem
+from optimizer.models import AppScan, Decision, FunctionLoad, Option, Reason, ReviewItem
 
 Answer = TypeVar("Answer", bound=BaseModel)
 SHAPE = ('{"final": {"action": "...", "option_id": "...", "reasons": '
@@ -55,6 +55,11 @@ Reply with exactly one JSON object and nothing else, in this shape:
 
 
 # --- the prompt ---
+
+WEB_APP = "Code: a FastAPI web app"
+NOTHING_FOUND = ("an automatic check for data kept in memory, local files and databases, and "
+                 "background work found nothing")
+ONLY_REQUESTS = "Code: every function is started by a web request (HTTP trigger)"
 
 # Each is said only when such a change is offered.
 SHUTDOWN_RULE = """- Turning a resource off stops it for everyone. Choose shutdown only after
@@ -136,12 +141,6 @@ def _vm(item: ReviewItem, options: list[Option], scan: AppScan | None) -> str:
     if offered & {"shutdown", "migrate"}:
         cpu += [f"CPU {name}: {value:.1f}%" for name, value in
                 (("average", load.cpu_avg), ("highest", load.cpu_max)) if value is not None]
-    code = []
-    if scan and "migrate" in offered:
-        # The heading says where they are from.
-        found = [_safe(item, text.removeprefix("the code: "))
-                 for text in finding_texts(scan.warnings)]
-        code = [f"Code: {'; '.join(found) or 'no warnings'}"]
     return "\n".join([
         *_identity(item),
         f"Size: {item.vm_size}",
@@ -151,8 +150,24 @@ def _vm(item: ReviewItem, options: list[Option], scan: AppScan | None) -> str:
         "Outbound network P95: "
         + ("not measured" if network is None else f"{network:.1f} Mbps"),
         *_about(item, options),
-        *code,
+        *_code(item, options, scan),
     ])
+
+
+def _code(item: ReviewItem, options: list[Option], scan: AppScan | None) -> list[str]:
+    """What the app is, and what the scan found that does not stop a move. What stops it is
+    a problem of the option; then nothing here may sound as if the code were fine."""
+    moves = [o for o in options if o.action == "migrate"]
+    if not moves or not scan or not scan.entry:
+        return []
+    # The scan finds some blockers, and the model that reads the code before a move others.
+    blocked = any(p.startswith("the code") for o in moves for p in o.problems)
+    # The heading says where they are from.
+    found = "; ".join(_safe(item, text.removeprefix("the code: "))
+                      for text in finding_texts(scan.warnings))
+    if found:
+        return [f"{WEB_APP}; an automatic check {'also ' if blocked else ''}found: {found}"]
+    return [WEB_APP if blocked else f"{WEB_APP}; {NOTHING_FOUND}"]
 
 
 def _measured(item: ReviewItem, options: list[Option]) -> list[str]:
@@ -175,8 +190,26 @@ def _function_app(item: ReviewItem, options: list[Option]) -> str:
         f"Executions a month: {load.executions_month:,.0f}",
         f"GB-seconds a month: {load.gb_seconds_month:,.0f}",
         f"Memory in use: {memory}",
+        *_for_a_vm(load, options),
         *_about(item, options),
     ])
+
+
+def _for_a_vm(load: FunctionLoad, options: list[Option]) -> list[str]:
+    """What decides whether a VM suits the app: how even its load is, and what starts it."""
+    moves = [o for o in options if o.action == "migrate"]
+    if not moves:
+        return []
+    busiest = ("" if load.busiest_gb is None
+               else f", {_gb(load.busiest_gb)} in the busiest hour")
+    lines = [f"In use at once: {_gb(load.average_gb)} on average{busiest} "
+             "(the memory of all running instances together)"]
+    # A move fits only after all triggers were read and none is of another kind.
+    return lines + [ONLY_REQUESTS] if any(o.fits for o in moves) else lines
+
+
+def _gb(value: float) -> str:
+    return f"{value:.{2 if value < 1 else 1}f} GB"
 
 
 def _identity(item: ReviewItem) -> list[str]:
