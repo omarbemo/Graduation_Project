@@ -6,6 +6,7 @@ requires-python = ">=3.11"
 dependencies = [
     "langgraph>=1,<2",
     "langchain-core",
+    "packaging",
     "pydantic>=2.14",
     "requests",
     "reportlab",

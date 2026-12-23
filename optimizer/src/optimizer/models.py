@@ -91,6 +91,31 @@ class CodeFiles(BaseModel):
     note: str = ""
 
 
+class Finding(BaseModel):
+    """Something in a customer's code that matters for a move to another service."""
+    path: str                              # relative to the repository; "" for all of it
+    line: int | None = None
+    what: str                              # in plain words, for the report
+
+
+class Setting(BaseModel):
+    """A setting that the code reads. Its value is never known here."""
+    name: str
+    required: bool                         # False when the code has a default
+
+
+class AppScan(BaseModel):
+    """What was found in the code of a FastAPI app, without running it."""
+    entry: str | None = None               # None: no app was found, and `blockers` says why
+    root: str = ""                         # the folder that becomes the Function app
+    module: str = ""                       # as imported from there, for example "app.main"
+    app_object: str = ""
+    files: list[str] = []                  # the entry and every local module it leads to
+    blockers: list[Finding] = []
+    warnings: list[Finding] = []
+    settings: list[Setting] = []
+
+
 class CitedReason(BaseModel):
     """A reason whose quote was checked, with where the quote comes from."""
     text: str
