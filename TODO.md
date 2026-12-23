@@ -44,8 +44,10 @@ For Function apps:
 - [x] Add the move from a VM to Azure Functions, with the code from the `Migration` branch.
 - [x] Add changes to Function apps, and moves from a Function app to a VM.
 - [ ] Measure the decisions on all fourteen examples. The numbers in `optimizer/README.md` cover the first seven only.
-- [ ] Choose the production model (GLM or a frontier model, one of the strongest models that exist) and the contract, including what it says about customer code. Then measure it with `evaluate`. OpenRouter is connected (`--llm openrouter`). NVIDIA's service is used for testing only.
+- [ ] Choose the production model (GLM or a frontier model, one of the strongest models that exist) and the contract, including what it says about customer code. Then measure it with `evaluate`. OpenRouter is connected (`--llm openrouter`). The free services are used for testing only.
+- [ ] Review the instructions to the model again with the production model, on examples that were not used before. They were adjusted while testing with small, free models.
 - [ ] Try a local model (`--llm ollama`). Customer code should not go to an outside service, and this path has not been tested.
 - [ ] Limit `repoPath` to one folder before the program is offered through a web address. Today it can name any folder on the computer.
+- [ ] When a service's daily limit is used up, stop at once and say so. Today the program waits and asks again, for every resource (`optimizer/src/optimizer/waiting.py`).
 
 Waiting for the backend team: "turn off a VM at night and on weekends".

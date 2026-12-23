@@ -107,12 +107,14 @@ built with LangGraph, a library that connects steps into a graph.
 
 You need Python 3.11 or newer, [uv](https://docs.astral.sh/uv/) (installs the packages),
 [ripgrep](https://github.com/BurntSushi/ripgrep) (searches files) and an API key from
-[NVIDIA](https://build.nvidia.com), whose service runs the AI model. NVIDIA's model is used for
-testing only. For production, a stronger model will be connected.
+[Groq](https://console.groq.com/keys), whose service runs the AI model. A free account is enough
+for a test, but it has [small daily limits](optimizer/README.md#set-up). The free models are used
+for testing only. For production, GLM or a frontier model (one of the strongest models that exist)
+will be connected.
 
 1. Clone this repository.
 2. Copy `resource_locator/.env.example` to `resource_locator/.env` and put your key on the
-   `NVIDIA_API_KEY=` line. Git ignores that file.
+   `GROQ_API_KEY=` line. Git ignores that file.
 3. Download the guidance pages and build the index. The first time, this also downloads the two
    search models, about 700 MB.
 4. Review the fourteen made-up examples.
@@ -120,13 +122,13 @@ testing only. For production, a stronger model will be connected.
 ```bash
 cd optimizer
 uv run python -m optimizer docs
-uv run --extra nvidia python -m optimizer run examples/resources.json --out out --llm nvidia
+uv run --extra groq python -m optimizer run examples/resources.json --out out --llm groq
 ```
 
 The report is `optimizer/out/report.pdf`. If a run wrote the files of a move, the next run needs
 another `--out` folder, so that they never mix.
 
-With `--llm nvidia`, data about the resources and parts of their code are sent to NVIDIA. See
+With `--llm groq`, data about the resources and parts of their code are sent to Groq. See
 [what leaves your computer](optimizer/README.md#what-leaves-your-computer). The input format, the
 limits and all commands are also in [`optimizer/README.md`](optimizer/README.md).
 

@@ -31,9 +31,22 @@ That file is ignored by git. Never put a key in the repository or on the command
 | `ollama` | your own computer | none | `llama3.1` |
 | `openrouter` | OpenRouter and the company that runs the model | `OPENROUTER_API_KEY=` | `nvidia/nemotron-3.5-super-vl:free` |
 
-The commands below use `nvidia`. For another one, write its name after `--llm` and after `--extra`,
-which installs the package for it. `--model <name>` picks another model than the default. The
-measurement below used `nvidia` with its default. `ollama` has not been tried with this command.
+The commands below use `groq`. For another one, write its name after `--llm` and after `--extra`,
+which installs the package for it. `--model <name>` picks another model than the default. `ollama`
+has not been tried with this command.
+
+We switched the commands from `nvidia` to `groq` on 2026-12-23: that day NVIDIA's free service
+needed minutes for one answer, too slow to work with, and Groq answered in seconds. `nvidia` is
+still supported.
+
+About `groq`, with a free account (limits seen on 2026-12-23):
+
+- Each model has its own limits: 100 requests a day, 200,000 tokens a day and 8,000 tokens a minute.
+  A token is a piece of a word.
+- One review of the fourteen examples needs about 17 to 20 requests and about 80,000 tokens. So
+  about two reviews fit into a day.
+- When a daily limit is used up, the program still waits and asks again several times. Then it
+  reports each resource that needs the model as "needs a person".
 
 About `openrouter`:
 
@@ -45,8 +58,8 @@ About `openrouter`:
 - A free service may keep what it is sent. Use only made-up data there.
 - `--model <id>` picks another model, for example a paid one such as `z-ai/glm-5.3`.
 
-NVIDIA's model is a test model: for production, GLM or a frontier model (one of the strongest models
-that exist) will be connected.
+All these free models are for testing. For production, GLM or a frontier model (one of the strongest
+models that exist) will be connected.
 
 ## Commands
 
@@ -62,7 +75,7 @@ uv run python -m optimizer docs
 **`run`** reviews the resources of a file:
 
 ```bash
-uv run --extra nvidia python -m optimizer run examples/resources.json --out out --llm nvidia
+uv run --extra groq python -m optimizer run examples/resources.json --out out --llm groq
 ```
 
 It prints one line per resource and writes the files into the `--out` folder. The exit code is
@@ -74,7 +87,7 @@ ones in [`examples/expected.json`](examples/expected.json). It works only in a c
 repository:
 
 ```bash
-uv run --extra nvidia python -m optimizer evaluate --llm nvidia --runs 3 --out out/evaluation
+uv run --extra groq python -m optimizer evaluate --llm groq --runs 3 --out out/evaluation
 ```
 
 It prints one line per resource and run, and one total per run. The files it leaves in `--out`
@@ -82,7 +95,8 @@ are those of the last run. The exit code is 0 whatever the count is.
 
 **When the model's service is overloaded** (HTTP status 429, 502, 503 or 504), the program waits
 and asks again. It makes at most 5 attempts for each call, with 2, 4, 8 and 16 seconds between
-them. After that the call counts as failed.
+them. After that the call counts as failed. With `groq`, its own client also asks again by itself,
+up to 6 times in each of these attempts.
 
 **Calls for one resource.** A decision takes at most 3 calls. Reading the code before a move takes
 at most 2. If the move is then ruled out, there is one more decision with at most 3 calls. The
@@ -421,7 +435,8 @@ can be moved.
 The scan rules a move out if it finds, for example:
 
 - background threads, timers, extra processes or a scheduler such as APScheduler,
-- a pool (threads or processes that wait for work) that is made when the app starts,
+- a pool (threads or processes that wait for work) that is made when the app starts, also when another
+  function of the app makes it then, or a function that keeps its result (`lru_cache`),
 - WebSockets, or code that runs when the app starts or stops,
 - SQLite or another database in a file (TinyDB, `shelve`, Chroma, DuckDB), or files written to the disk,
 - a database address on the same machine that no setting can change,
@@ -438,8 +453,9 @@ setting whose name is worked out while the app runs.
 
 If the model then chooses the move, it reads the app's code itself and looks for what the scan cannot
 see, such as a request that takes over 230 seconds. Each problem it names must point to a real line.
-"No problems" counts only if it is the whole answer. If the model finds a problem, or if the code could
-not be checked, the move is ruled out and the model decides again.
+"No problems" counts only if it is the whole answer. If the model names a problem but its quote or file
+cannot be found, an empty list in its next answer does not count as "no problems" either. If the model
+finds a problem, or if the code could not be checked, the move is ruled out and the model decides again.
 
 Before the files are written, the scan runs once more. If the code changed in the meantime, the result
 is "needs a person".
@@ -456,11 +472,17 @@ so use only made-up data there.
   VM also its size and operating system, for a Function app its plan and memory size.
 - The first and last measured day, for a Function app and for a VM that could be turned off or moved.
 - Its load figures, and the options with their costs and savings. These come from your bill, if there
-  is one.
+  is one. For a Function app for which a move to a VM is offered, the load figures include the memory
+  in use by all running instances together, on average and, if known, in the busiest hour.
 - If the input has the code: what the scan found that matters for a move, at most five problems and
   five warnings. Each is a fixed sentence with the file's path and the line number. It can contain the
   name of a variable, a library or a setting, but no line of your code. For a Function app these are
   the triggers that a VM does not have.
+- Also with the code: for a VM for which a move is offered, that it runs a FastAPI web app, if the
+  scan found that app. If the scan found no problem and no warning, the model is told that it looked
+  for data kept in memory, files written to the disk, local databases and background work and found
+  nothing. For a Function app that can move to a VM, the model is told that every function is started
+  by a web request.
 - After a move was ruled out: also the problems that the model itself found in the code.
 
 The Azure resource ID is not sent. A name, a tag or a finding of the scan that contains the resource's
@@ -475,7 +497,10 @@ another file, up to 120,000 characters. Only this is hidden first:
 - texts that the code keeps under a name with `password`, `passwd`, `pwd`, `secret`, `token`,
   `credential`, `api_key`, `access_key` or `private_key` in it, for example `db_password = "..."`. If such a
   text has 8 characters or more, it is also hidden in the rest of the code, unless the code uses the same
-  word as a name.
+  word as a name. In a dict under such a name the keys are hidden too, but only where they stand in
+  the dict,
+- the first value of a call that names such a setting in an option, as in
+  `Field("...", alias="DB_PASSWORD")`.
 
 **Everything else is sent.** So a password is still sent if it stands under another name
 (`STRIPE = "..."`), only in a comment, inside a longer text, or in a call without a name
@@ -547,10 +572,9 @@ About running it:
 - **One run at a time**: two runs would open the same document index.
 - `LOCATOR_MAX_PROMPT_TOKENS` makes only the file search smaller, not the decision and not the code
   check.
-- Groq's free tier allows 7,000 input tokens per minute on the default model (a token is a piece of a
-  word). One decision request on the seven measured VMs was about 3,400 to 4,100 input tokens, as counted
-  by NVIDIA's model. A request with a move is longer, and the code check sends the whole app. So expect
-  waiting or refused calls.
+- Groq's free account has small limits, listed under [set up](#set-up). One decision request on the
+  seven measured VMs was about 3,400 to 4,100 input tokens, as counted by NVIDIA's model. A request with
+  a move is longer, and the code check sends the whole app. So expect waiting or refused calls.
 - A local model needs a context window (the most text it can read at once) that holds the whole request.
 
 ## The measurement
