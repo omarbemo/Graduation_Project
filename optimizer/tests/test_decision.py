@@ -403,10 +403,10 @@ TODAY_TASK = """You advise whether one Azure virtual machine should be kept as i
 Code has already worked out the options and all their figures. You choose one option
 and explain the choice with quotes from the Microsoft documentation passages below.
 
-The goal is to pay less for this resource while it can still do its work. So choose the
-cheapest option that fits, unless a passage speaks against it for this resource. If keep
-lists a problem, the resource is too small today: then choose an option without problems,
-although it costs more.
+The goal is to pay less for this resource while it can still do its work. So of the options
+that keep it running, choose the cheapest that fits, unless a passage speaks against it for
+this resource. If keep lists a problem, the resource is too small today: then choose an
+option without problems, although it costs more.
 
 Rules:
 - Choose only an option from the list, and only one marked "fits: yes". "action" is that
@@ -681,8 +681,8 @@ def test_a_larger_memory_size_costs_more_at_worst_and_nothing_more_at_best():
             "best\n") in block
 
 
-NOTHING_FOUND = ("Code: a FastAPI web app; an automatic check for data kept in memory, local "
-                 "files and databases, and background work found nothing")
+NOTHING_FOUND = ("Code: a FastAPI web app; an automatic check for data kept in memory, files "
+                 "written to the disk, local databases and background work found nothing")
 
 
 def code_line(text):
@@ -774,7 +774,8 @@ def test_a_function_app_has_its_own_lines():
 
 
 ALL_INSTANCES = "(the memory of all running instances together)"
-BY_REQUESTS = "Code: every function is started by a web request (HTTP trigger)\n"
+BY_REQUESTS = ("Code: an automatic check found only functions that are started by web requests "
+               "(HTTP triggers)\n")
 
 
 @pytest.mark.parametrize("average, busiest, line", [

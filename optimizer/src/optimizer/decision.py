@@ -31,10 +31,10 @@ TASK = """You advise whether one Azure {reviewed} should be {actions}.
 Code has already worked out the options and all their figures. You choose one option
 and explain the choice with quotes from the Microsoft documentation passages below.
 
-The goal is to pay less for this resource while it can still do its work. So choose the
-cheapest option that fits, unless a passage speaks against it for this resource. If keep
-lists a problem, the resource is too small today: then choose an option without problems,
-although it costs more.
+The goal is to pay less for this resource while it can still do its work. So of the options
+that keep it running, choose the cheapest that fits, unless a passage speaks against it for
+this resource. If keep lists a problem, the resource is too small today: then choose an
+option without problems, although it costs more.
 
 Rules:
 - Choose only an option from the list, and only one marked "fits: yes". "action" is that
@@ -62,9 +62,10 @@ Reply with exactly one JSON object and nothing else, in this shape:
 # --- the prompt ---
 
 WEB_APP = "Code: a FastAPI web app"
-NOTHING_FOUND = ("an automatic check for data kept in memory, local files and databases, and "
-                 "background work found nothing")
-ONLY_REQUESTS = "Code: every function is started by a web request (HTTP trigger)"
+NOTHING_FOUND = ("an automatic check for data kept in memory, files written to the disk, local "
+                 "databases and background work found nothing")
+ONLY_REQUESTS = ("Code: an automatic check found only functions that are started by web requests "
+                 "(HTTP triggers)")
 
 # Each is said only when such a change is offered.
 SHUTDOWN_RULE = """- Turning a resource off stops it for everyone. Choose shutdown only after

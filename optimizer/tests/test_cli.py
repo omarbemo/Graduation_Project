@@ -811,11 +811,13 @@ def test_the_tag_that_decides_reaches_the_model(name, tag):
 
 @pytest.mark.parametrize("name, facts", [
     ("quotes-vm-10", ["Code: a FastAPI web app; an automatic check for data kept in memory, "
-                      "local files and databases, and background work found nothing"]),
+                      "files written to the disk, local databases and background work found "
+                      "nothing"]),
     ("stock-vm-11", ["Code: a FastAPI web app"]),
     ("search-fn-14", ["In use at once: 5.8 GB on average, 6.1 GB in the busiest hour "
                       "(the memory of all running instances together)",
-                      "Code: every function is started by a web request (HTTP trigger)"])])
+                      "Code: an automatic check found only functions that are started by web "
+                      "requests (HTTP triggers)"])])
 def test_what_an_expected_answer_rests_on_reaches_the_model(name, facts):
     items, _ = examples()
     item = items[name]
