@@ -8,6 +8,9 @@ from optimizer.prices import FunctionPrices, NoPrice
 PRICES = FunctionPrices(gb_second=0.000026, execution=0.0000004)
 HOURLY = {"Standard_D8as_v5": 0.344, "Standard_D8s_v5": 0.384, "Standard_E8s_v5": 0.504,
           "Standard_D16as_v5": 0.5, "Standard_D4as_v5": 0.172}
+SIZED = "sized for the busiest hour measured; shorter peaks inside an hour are not seen"
+NOT_KNOWN = "the busiest hour is not known: no highest value of the execution units"
+UNEVEN = "the load is very uneven: a few hours carry most of it"
 QUEUE = Finding(path="function_app.py", line=4, what="a queue trigger")
 
 
@@ -54,6 +57,7 @@ def test_a_vm_that_carries_the_busy_load():
     assert vm.fits and vm.problems == []
     assert vm.assumptions == [
         "list price for 730 hours, not your bill",
+        SIZED,
         "the disk and IP address of a VM are not included",
         "updates, monitoring and scaling become your job",
         "the code must be changed by hand"]
@@ -61,6 +65,53 @@ def test_a_vm_that_carries_the_busy_load():
     # of the four that do, so the cap of three drops it.
     assert [i for i in found if i.startswith("vm:")] == [
         "vm:Standard_D8as_v5", "vm:Standard_D8s_v5", "vm:Standard_D16as_v5"]
+
+
+def vms(item, triggers=()):
+    return {i: o for i, o in options(item, triggers).items() if i.startswith("vm:")}
+
+
+def test_a_vm_is_sized_for_the_busiest_hour():
+    found = vms(function_app(busy_gb=1, busiest_gb=6))
+    assert found == vms(function_app(busy_gb=6, busiest_gb=6)) != {}
+    # One busy hour a night: 100 GB need about 50 cores, and no size here has them.
+    assert vms(function_app(busy_gb=.1, busiest_gb=100)) == {}
+
+
+def test_a_vm_has_room_for_what_one_instance_uses():
+    def memory(item):
+        return vms(item)["vm:Standard_D4as_v5"].expected["memory"]
+
+    assert memory(function_app(busy_gb=1.2, memory=200, instance=4096)) == 7.5
+    assert memory(function_app(busy_gb=1.2, memory=3900, instance=4096)) == 23.8
+    assert memory(function_app(busy_gb=1.2, memory=None, instance=4096)) == 25   # all of it
+
+
+@pytest.mark.parametrize("load, problems", [
+    (dict(busiest_gb=None), [NOT_KNOWN]),
+    (dict(average_gb=6.1), [UNEVEN]),
+    (dict(average_gb=6.1, busiest_gb=None), [NOT_KNOWN, UNEVEN]),
+    (dict(average_gb=6), [])])
+def test_a_vm_does_not_fit_a_load_that_is_not_known_well_enough(load, problems):
+    vm = vms(function_app(**load))["vm:Standard_D8as_v5"]
+    assert vm.problems == problems and vm.fits is (not problems)
+    assert vms(function_app(**load), [QUEUE])["vm:Standard_D8as_v5"].problems == [
+        "the code: a queue trigger (function_app.py, line 4)", *problems]
+
+
+def test_without_the_busiest_hour_the_sizes_follow_what_is_known():
+    vm = vms(function_app(busy_gb=6, busiest_gb=None))["vm:Standard_D8as_v5"]
+    assert vm.expected == {"cpu": 37.5, "memory": 18.8}
+    assert SIZED not in vm.assumptions          # it is not, and the problem says so
+    # The average is above P95, so at least that much is needed.
+    uneven = vms(function_app(busy_gb=.1, average_gb=6, busiest_gb=None))
+    assert uneven["vm:Standard_D8as_v5"].expected == {"cpu": 37.5, "memory": 18.8}
+
+
+def test_keeping_and_the_memory_do_not_need_the_busiest_hour():
+    known, unknown = options(function_app()), options(function_app(busiest_gb=None))
+    for option_id in ("keep", "memory:512"):
+        assert known[option_id] == unknown[option_id] and known[option_id].fits
 
 
 def test_the_limits_are_higher_when_no_user_waits():
@@ -149,10 +200,10 @@ def test_larger_memory_near_the_free_amounts_adds_only_the_extra(gb_seconds, cos
 
 
 def test_each_vm_option_has_its_own_problems():
-    vms = [o for i, o in options(function_app(), [QUEUE]).items() if i.startswith("vm:")]
-    assert len(vms) == 3
-    vms[0].problems.append("only this one")
-    assert all(len(o.problems) == 1 for o in vms[1:])
+    first, *others = vms(function_app(), [QUEUE]).values()
+    assert len(others) == 2
+    first.problems.append("only this one")
+    assert all(len(o.problems) == 1 for o in others)
 
 
 def test_a_price_error_that_is_no_missing_price_is_not_hidden():

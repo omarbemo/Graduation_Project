@@ -17,7 +17,9 @@ class VmLoad(BaseModel):
 class FunctionLoad(BaseModel):
     executions_month: float
     gb_seconds_month: float
-    busy_gb: float                         # GB in use at once in the busy hour (P95)
+    average_gb: float                      # GB in use at once, over all samples
+    busy_gb: float                         # the same in the busy hour (P95)
+    busiest_gb: float | None = None        # and in the busiest one, if that is known
     memory_mb: float | None = None         # highest use of one instance
 
 

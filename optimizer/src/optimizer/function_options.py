@@ -5,12 +5,15 @@ Like the calculator for VMs, it never decides.
 from optimizer.calculator import (CEILING, STRICT, HourlyPrice, finding_texts,
                                   over_limits)
 from optimizer.functions_cost import INSTANCE_CORES, monthly_cost
-from optimizer.models import Finding, Option, ReviewItem
+from optimizer.models import Finding, FunctionLoad, Option, ReviewItem
 from optimizer.prices import HOURS_PER_MONTH, FunctionPrices, NoPrice
 from optimizer.sizes import VmSize, vm_sizes
 
 MOST_VMS = 3
 BUSY_GB_PER_CORE = 2        # Flex gives 1 core with 2,048 MB
+# Why a VM cannot be sized: it would be too small in the hours that matter.
+NOT_KNOWN = "the busiest hour is not known: no highest value of the execution units"
+UNEVEN = "the load is very uneven: a few hours carry most of it"
 
 
 def function_options(item: ReviewItem, hourly: HourlyPrice, prices: FunctionPrices,
@@ -101,7 +104,7 @@ def _flex(item: ReviewItem, size: int, limit: int, **figures) -> Option:
 
 def _vms(item: ReviewItem, keep: Option, hourly: HourlyPrice,
          triggers: list[Finding] | None) -> list[Option]:
-    """The cheapest sizes that carry the busy load and cost less than today."""
+    """The cheapest sizes that carry the busiest hour and cost less than today."""
     found = []
     for size in vm_sizes().values():
         option = _vm(item, size, keep, hourly)
@@ -113,9 +116,15 @@ def _vms(item: ReviewItem, keep: Option, hourly: HourlyPrice,
         blockers = ["the code was not given, so its triggers are not known"]
     else:
         blockers = finding_texts(triggers)
+    blockers += _load_problems(item.function_load)
     # Added after the choice of sizes: the reader still sees what a move would cost.
     return [o.model_copy(update={"problems": list(blockers), "fits": not blockers})
             for o in found[:MOST_VMS]]
+
+
+def _load_problems(load: FunctionLoad) -> list[str]:
+    problems = [NOT_KNOWN] if load.busiest_gb is None else []
+    return problems + ([UNEVEN] if load.average_gb > load.busy_gb else [])
 
 
 def _vm(item: ReviewItem, size: VmSize, keep: Option,
@@ -126,20 +135,27 @@ def _vm(item: ReviewItem, size: VmSize, keep: Option,
         return None
     if price <= 0:
         return None
-    busy_gb = item.function_load.busy_gb
-    expected = {"cpu": round(busy_gb / BUSY_GB_PER_CORE / size.vcpus * 100, 1),
-                "memory": round(busy_gb / size.memory_gib * 100, 1)}
+    load = item.function_load
+    known = load.busiest_gb is not None
+    # Without the busiest hour, the sizes shown follow what is known.
+    busiest = load.busiest_gb if known else max(load.busy_gb, load.average_gb)
+    # One instance can need more memory than all of them use on average.
+    one = item.instance_memory_mb if load.memory_mb is None else load.memory_mb
+    expected = {"cpu": round(busiest / BUSY_GB_PER_CORE / size.vcpus * 100, 1),
+                "memory": round(max(busiest, one / 1024) / size.memory_gib * 100, 1)}
     strict = item.user_facing is not False
     limits = {key: STRICT[key] if strict else CEILING for key in expected}
     cost = round(price * HOURS_PER_MONTH, 2)
     listed = [] if item.monthly_cost else [
         f"list price for {HOURS_PER_MONTH} hours, not your bill"]
+    sized = ["sized for the busiest hour measured; shorter peaks inside an hour are not "
+             "seen"] if known else []
     return Option(
         id=f"vm:{size.name}", action="migrate", target=size.name,
         vcpus=size.vcpus, memory_gib=size.memory_gib,
         monthly_cost=cost, saving=round(keep.monthly_cost - cost, 2),
         expected=expected, limits=limits, fits=not over_limits(expected, limits),
-        assumptions=[*listed,
+        assumptions=[*listed, *sized,
                      "the disk and IP address of a VM are not included",
                      "updates, monitoring and scaling become your job",
                      "the code must be changed by hand"])

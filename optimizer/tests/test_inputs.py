@@ -182,6 +182,12 @@ def test_network_rate(read, samples):
     assert vm.notes == []
 
 
+def test_network_samples_far_apart_are_hourly_ones_with_gaps(read):
+    payload = with_metrics(CPU, MEMORY, metric("Network Out Total", 120, p95=7_500_000_000))
+    payload["metrics"][0]["window"]["from"] = "2026-11-08T00:00:00.000Z"        # 30 days
+    assert round(read(payload).load.network_p95_mbps, 1) == 16.7
+
+
 def test_network_rate_with_a_5_minute_interval(read):
     vm = with_network(read, samples=2016, p95=625_000_000)
     assert round(vm.load.network_p95_mbps, 1) == 16.7

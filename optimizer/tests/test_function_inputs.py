@@ -40,6 +40,42 @@ def test_the_monthly_figures_use_the_average_and_busy_gb_the_p95(read):
         7300, 2_628_000, 3)
 
 
+def units(read, **statistics):
+    """The load of an app whose execution units have these statistics, in GB-hours."""
+    totals = {name: value * GB_HOUR for name, value in statistics.items()}
+    metrics = function_metrics()
+    metrics[1] = metric("OnDemandFunctionExecutionUnits", **totals)
+    return read(function_payload(metrics))
+
+
+def test_the_highest_value_is_the_busiest_hour(read):
+    load = units(read, avg=1, p95=3, max=100).function_load
+    assert (load.average_gb, load.busy_gb, load.busiest_gb) == (1, 3, 100)
+
+
+@pytest.mark.parametrize("statistics", [
+    dict(avg=1, p95=3), dict(avg=1, p95=3, max=2.9), dict(avg=5, p95=3, max=4),
+    dict(avg=1, p95=3, max=-1), dict(avg=1, p95=3, max=float("inf"))],
+    ids=["missing", "below p95", "below the average", "negative", "infinite"])
+def test_without_a_usable_highest_value_the_busiest_hour_is_not_known(read, statistics):
+    app = units(read, **statistics)
+    assert app.function_load.busiest_gb is None and app.missing == []
+
+
+def test_samples_far_apart_are_hourly_ones_with_gaps(read):
+    """120 samples in 30 days: idle hours send nothing. Six-hourly ones would make 12 GB
+    look like 2 GB."""
+    totals = [metric("OnDemandFunctionExecutionCount", samples=120, avg=1000, p95=1000),
+              metric("OnDemandFunctionExecutionUnits", samples=120, avg=12 * GB_HOUR,
+                     p95=12 * GB_HOUR, max=12 * GB_HOUR)]
+    payload = function_payload(totals)
+    payload["metrics"][0]["window"] = {"from": "2026-11-01T00:00:00Z",
+                                       "to": "2026-12-01T00:00:00Z"}
+    app = read(payload)
+    assert (app.function_load.busy_gb, app.function_load.busiest_gb) == (12, 12)
+    assert GAPS in app.notes
+
+
 def hourly_totals(samples):
     return [metric("OnDemandFunctionExecutionCount", samples=samples, avg=1000, p95=1000),
             metric("OnDemandFunctionExecutionUnits", samples=samples, avg=6 * GB_HOUR,
@@ -106,6 +142,59 @@ def test_an_unsupported_app_says_why(read, properties, words):
     app = read(function_payload(properties=properties))
     assert words in app.unsupported
     assert app.function_load is None and app.missing == []
+
+
+ALWAYS_READY = "the app has always-ready instances, which this version cannot price"
+NOT_SAID = ("the data does not say whether the app has always-ready instances; if it has, the "
+            "figures here do not hold")
+
+
+def flex(**properties):
+    return {"plan": "FlexConsumption", "instanceMemoryMB": 2048, **properties}
+
+
+def scaling(instances):
+    return {"functionAppConfig": {"scaleAndConcurrency": {"alwaysReady": instances}}}
+
+
+ONE = [{"name": "http", "instanceCount": 1}]
+
+
+@pytest.mark.parametrize("properties", [
+    flex(alwaysReady=ONE), flex(**scaling(ONE)), flex(alwaysReady=[], **scaling(ONE))])
+def test_always_ready_instances_in_the_settings_are_not_supported(read, properties):
+    app = read(function_payload(properties=properties))
+    assert app.unsupported == ALWAYS_READY
+    assert app.function_load is None and app.missing == app.notes == []
+
+
+@pytest.mark.parametrize("name", ["AlwaysReadyFunctionExecutionUnits", "AlwaysReadyUnits"])
+@pytest.mark.parametrize("statistics", [dict(avg=.1), dict(max=3), dict(avg=0, max=3)])
+def test_always_ready_instances_in_the_metrics_are_not_supported(read, name, statistics):
+    metrics = [*function_metrics(), metric("AlwaysReadyFunctionExecutionCount", avg=0),
+               metric(name, **statistics)]
+    app = read(function_payload(metrics))           # its settings say that there are none
+    assert app.unsupported == ALWAYS_READY
+    assert app.function_load is None and app.notes == []
+
+
+@pytest.mark.parametrize("properties, statistics, said", [
+    (flex(), None, True),
+    (flex(alwaysReady=None), None, True),
+    (flex(functionAppConfig="x"), {}, True),
+    (flex(), {"avg": -1, "max": "0"}, True),
+    (flex(alwaysReady=[]), None, False),
+    (flex(**scaling([])), None, False),
+    (flex(), {"avg": 0}, False),
+    (flex(), {"max": 0}, False)])
+def test_a_note_when_nothing_is_said_about_always_ready_instances(read, properties,
+                                                                  statistics, said):
+    metrics = function_metrics()
+    if statistics is not None:
+        metrics.append(metric("AlwaysReadyUnits", **statistics))
+    app = read(function_payload(metrics, properties=properties))
+    assert app.unsupported is None and app.function_load
+    assert app.notes == ([NOT_SAID] if said else [])
 
 
 def test_a_deleted_app_is_unsupported(read):

@@ -60,9 +60,9 @@ GB_HOUR = 3600 * 1_024_000          # execution units of 1 GB in use for a whole
 
 
 def function_metrics(count=1000, units=6 * GB_HOUR, memory=200 * 2**20):
-    """Hourly samples; the same figure as average and P95."""
+    """Hourly samples; the same figure as average, P95 and highest value."""
     return [metric("OnDemandFunctionExecutionCount", avg=count, p95=count),
-            metric("OnDemandFunctionExecutionUnits", avg=units, p95=units),
+            metric("OnDemandFunctionExecutionUnits", avg=units, p95=units, max=units),
             metric("MemoryWorkingSet", max=memory)]
 
 
@@ -71,7 +71,8 @@ def function_payload(metrics=None, **changes) -> dict:
     resource = {
         "id": "app-1", "azureResourceId": APP_ID, "name": "orders-func",
         "type": "Microsoft.Web/sites", "kind": "functionapp,linux", "region": "eastus",
-        "properties": {"plan": "FlexConsumption", "instanceMemoryMB": 2048},
+        "properties": {"plan": "FlexConsumption", "instanceMemoryMB": 2048,
+                       "alwaysReady": []},
         **changes,
     }
     entry = window(function_metrics() if metrics is None else metrics)
@@ -81,15 +82,20 @@ def function_payload(metrics=None, **changes) -> dict:
 
 
 def function_app(gb_seconds=15_768_000, executions=0, busy_gb=6, memory=200,
-                 instance=2048, **changes) -> ReviewItem:
-    """A checked Flex app without a bill. `changes` overwrite item fields."""
+                 instance=2048, busiest_gb="as busy_gb", average_gb=None,
+                 **changes) -> ReviewItem:
+    """A checked Flex app without a bill, as busy all day unless told otherwise.
+    `changes` overwrite item fields."""
     fields = {
         "id": "app-1", "name": "orders-func", "type": "Microsoft.Web/sites",
         "kind": "function_app", "region": "eastus", "azure_resource_id": APP_ID,
         "hours_of_data": 168, "instance_memory_mb": instance,
         "function_load": FunctionLoad(executions_month=executions,
                                       gb_seconds_month=gb_seconds,
-                                      busy_gb=busy_gb, memory_mb=memory),
+                                      average_gb=busy_gb if average_gb is None else average_gb,
+                                      busy_gb=busy_gb, memory_mb=memory,
+                                      busiest_gb=(busy_gb if busiest_gb == "as busy_gb"
+                                                  else busiest_gb)),
         **changes,
     }
     return ReviewItem(**fields)

@@ -703,6 +703,8 @@ def test_the_vm_examples_carry_the_figures_of_the_table():
         "3 hours of data, at least 7 days needed", "only 3 CPU samples, at least 84 needed",
         "no memory data"]
     assert not any(i.unsupported or i.notes or i.windows for i in items.values())
+    assert all(i.raw["properties"]["alwaysReady"] == [] for i in items.values()
+               if i.kind == "function_app")
     assert {name: i.repo_path.name for name, i in items.items() if i.repo_path} == {
         "web-vm-01": "web-app", "quotes-vm-10": "orders-app", "stock-vm-11": "stock-app",
         "search-fn-14": "search-app"}
@@ -725,6 +727,8 @@ def test_the_function_app_examples_carry_the_figures_of_the_table():
         "forms-fn-12": (512, 180, None, 29_200, 14_600, {}),
         "images-fn-13": (2048, 200, False, 292_000, 1_460_000, {}),
         "search-fn-14": (2048, 1400, None, 15_330_000, 15_330_000, {})}
+    loads = [i.function_load for i in items.values() if i.kind == "function_app"]
+    assert all(load.average_gb < load.busy_gb < load.busiest_gb for load in loads)
 
 
 def test_the_expected_answers_are_those_of_the_table():
@@ -761,6 +765,8 @@ def test_what_the_new_examples_leave_to_choose():
     assert fitting["forms-fn-12"] == ["keep"]
     assert fitting["images-fn-13"] == ["keep", "memory:512"]
     assert set(fitting["search-fn-14"]) == {"keep", "vm:Standard_D8s_v5", "vm:Standard_D8as_v5"}
+    assert {o.expected["cpu"] for o in options_of(items["search-fn-14"])
+            if o.action == "migrate"} == {38.1}
     moves = [o for o in options_of(items["stock-vm-11"]) if o.action == "migrate"]
     assert moves and all("scheduler" in o.problems[0] and not o.fits for o in moves)
 

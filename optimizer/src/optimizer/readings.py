@@ -2,8 +2,10 @@
 import sys
 
 MIN_SAMPLES = 84     # half of the hourly samples in 7 days
-# How far apart Azure Monitor can take its samples, in seconds.
-INTERVALS = (60, 300, 900, 1800, 3600, 21600, 43200, 86400)
+# How far apart Azure Monitor can take its samples, in seconds. It also knows longer ones,
+# but those look the same as hourly samples with idle hours left out, which would make the
+# load of a busy hour look many times smaller than it was.
+INTERVALS = (60, 300, 900, 1800, 3600)
 
 
 def same(a, b) -> bool:
