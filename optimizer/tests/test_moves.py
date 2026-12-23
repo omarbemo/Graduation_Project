@@ -11,9 +11,11 @@ from pathlib import Path
 import pytest
 
 from builders import VM_ID, vm
+from optimizer import moves
 from optimizer.calculator import vm_options
+from optimizer.code_requirements import package_names
 from optimizer.code_scan import scan_app
-from optimizer.moves import app_name, build_move, write_move
+from optimizer.moves import CodeChanged, app_name, build_move, write_move
 from optimizer.prices import FunctionPrices, NoPrice
 
 OPTIMIZER = Path(__file__).resolve().parent.parent
@@ -30,14 +32,19 @@ def hourly(size, region, windows, currency):
     return .192
 
 
-def moved(repo, option_id="functions:flex-512", **changes):
-    """The move of the app in `repo`, chosen as the workflow chooses it."""
+def chosen(repo, option_id="functions:flex-512", **changes):
+    """The item, option and scan of a move, as the workflow has them."""
     item = vm(cpu=4, cpu_avg=2, cpu_max=6, repo_path=repo, **changes)
     scan = scan_app(repo, item.app_path)
     assert scan.blockers == []
     options = vm_options(item, hourly, scan, FUNCTIONS)
     [option] = [o for o in options if o.id == option_id]
-    return build_move(item, option, scan)
+    return item, option, scan
+
+
+def moved(repo, option_id="functions:flex-512", **changes):
+    """The move of the app in `repo`."""
+    return build_move(*chosen(repo, option_id, **changes))
 
 
 def make_repo(folder, files):
@@ -276,3 +283,88 @@ def test_the_started_example_answers_as_before(repo, tmp_path, monkeypatch):
     finally:
         for name in ("main", "function_app"):
             sys.modules.pop(name, None)
+
+
+def append(file, text):
+    with file.open("a") as out:
+        out.write(text)
+
+
+@pytest.mark.parametrize("change", [
+    lambda app: append(app / "main.py",
+                       '\n@app.websocket("/ws")\nasync def ws(socket): pass\n'),
+    lambda app: append(app / "main.py", '\nkey = os.environ["NEW_KEY"]\n'),
+    lambda app: append(app / "requirements.txt", "\ntorch\n"),
+    lambda app: append(app / "requirements.txt",
+                       "\n# https://me:secret@example.com/simple\n"),
+    lambda app: (app / "host.json").write_text("{}"),
+    lambda app: (app / "main.py").unlink(),
+], ids=["websocket", "setting", "package", "password", "functions file", "deleted"])
+def test_no_files_when_the_code_changed_after_the_check(repo, change):
+    checked_before = chosen(repo)
+    change(repo / "backend")
+    with pytest.raises(CodeChanged, match="changed since it was checked"):
+        build_move(*checked_before)
+
+
+def test_no_files_when_the_code_changes_during_the_second_check(repo, monkeypatch):
+    checked_before = chosen(repo)
+
+    def scan_then_edit(*args):
+        scan = scan_app(*args)
+        append(repo / "backend" / "main.py", "\n# edited\n")
+        return scan
+
+    monkeypatch.setattr(moves, "scan_app", scan_then_edit)
+    with pytest.raises(CodeChanged, match="changed since it was checked"):
+        build_move(*checked_before)
+
+
+@pytest.mark.parametrize("before", ["fastapi \\\n", "fastapi \\", "fastapi \\\r\n"])
+def test_a_line_that_goes_on_does_not_swallow_the_new_package(tmp_path, before):
+    repo = make_repo(tmp_path / "repo", {"main.py": APP, "requirements.txt": before})
+    after = moved(repo).files["requirements.txt"]
+    assert after.startswith(before)
+    assert list(package_names(after)) == ["fastapi", "azure-functions"]
+
+
+@pytest.mark.parametrize("line", ['azure-functions; python_version < "3.9"',
+                                  'Azure_Functions >= 1.0 ; sys_platform == "win32"  # old'])
+def test_a_package_for_some_machines_only_does_not_count_as_listed(tmp_path, line):
+    before = f"fastapi\n{line}\n"
+    repo = make_repo(tmp_path / "repo", {"main.py": APP, "requirements.txt": before})
+    assert moved(repo).files["requirements.txt"] == f"{before}azure-functions>=1.21,<2\n"
+
+
+@pytest.mark.parametrize("parents", ["", "moves"])
+def test_a_move_that_cannot_be_written_leaves_nothing(repo, tmp_path, monkeypatch, parents):
+    move = moved(repo)
+    out = tmp_path / "out"
+    out.mkdir()
+
+    def full(*args, **kwargs):
+        raise OSError("no space left")
+
+    monkeypatch.setattr(moves.ZipFile, "write", full)
+    with pytest.raises(OSError, match="no space"):
+        write_move(move, out / parents / move.name)
+    assert list(out.iterdir()) == []
+
+
+def test_an_empty_folder_in_the_way_is_refused_and_nothing_is_left_beside(repo, tmp_path):
+    move = moved(repo)
+    out = tmp_path / "out"
+    (out / "taken").mkdir(parents=True)
+    with pytest.raises(FileExistsError):
+        write_move(move, out / "taken")
+    write_move(move, out / move.name)
+    assert sorted(p.name for p in out.iterdir()) == ["taken", move.name]
+    assert list((out / "taken").iterdir()) == []
+
+
+def test_the_plan_takes_the_memory_from_the_option(repo):
+    item, option, scan = chosen(repo)
+    move = build_move(item, option.model_copy(update={"id": "functions:other",
+                                                      "memory_gib": 4}), scan)
+    steps = {s["id"]: s["parameters"] for s in move.plan["steps"]}
+    assert steps["PROVISION_FLEX_APP"]["instanceMemoryMB"] == 4096

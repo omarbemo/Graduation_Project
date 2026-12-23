@@ -284,6 +284,7 @@ def test_a_move_says_what_its_figures_rest_on():
     assert small.assumptions == [
         "the cost depends on how often the app is called; the expensive case is shown first",
         "the free monthly amounts are shared by the whole subscription",
+        "only this app was checked; whatever else runs on the VM is not known",
         "the VM uses 4.2 GiB of memory in all; whether the app fits in 512 MB must be "
         "tested first"]
     assert "fits in 2048 MB" in large.assumptions[-1]
@@ -326,7 +327,7 @@ def test_only_five_blockers_are_named():
 def test_warnings_are_assumptions_and_do_not_block(count, last):
     small = moves(scan=CLEAR.model_copy(update={"warnings": found(count)}))[0]
     assert small.fits and small.assumptions[-1] == last
-    assert len(small.assumptions) == 3 + min(count, 6)
+    assert len(small.assumptions) == 4 + min(count, 6)
 
 
 @pytest.mark.parametrize("item, scan, prices", [
@@ -338,3 +339,9 @@ def test_warnings_are_assumptions_and_do_not_block(count, last):
 ])
 def test_no_move_without_code_figures_and_room(item, scan, prices):
     assert moves(item, scan, prices) == []
+
+
+@pytest.mark.parametrize("bill", [None, 0])
+def test_a_move_without_a_bill_says_that_it_compares_list_prices(bill):
+    assert all(NO_BILL in option.assumptions for option in moves(quiet(monthly_cost=bill)))
+    assert not any(NO_BILL in option.assumptions for option in moves())

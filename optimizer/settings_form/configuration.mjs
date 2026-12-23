@@ -62,7 +62,8 @@ export function mountConfiguration(container, schema, save) {
         return;
       }
       keys.add(key.value.toUpperCase());
-      values[key.value] = value.value;
+      // A blank optional setting stays out: empty text would replace the code's default.
+      if (value.value !== "" || value.required) values[key.value] = value.value;
     }
     if (!save) {
       status.textContent = "Example validated locally. No settings were saved or sent.";

@@ -7,19 +7,24 @@ import hashlib
 import json
 import posixpath
 import re
+import tempfile
+from contextlib import suppress
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from packaging.utils import canonicalize_name
-
 from ai_service.locator.safety import is_readable
+from optimizer.code_requirements import package_names
+from optimizer.code_scan import scan_app
 from optimizer.decision import names_subscription, printable
 from optimizer.models import AppScan, Move, Option, ReviewItem, Setting
 
 FUNCTIONS_PACKAGE = "azure-functions>=1.21,<2"
-PACKAGE_NAME = re.compile(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 LONGEST_NAME = 60                     # of a Function app
 SUFFIX = "-func"
+
+
+class CodeChanged(ValueError):
+    """The code is no longer what was checked, so a person has to look at it."""
 
 
 def app_name(name: str) -> str:
@@ -31,13 +36,13 @@ def app_name(name: str) -> str:
 
 
 def build_move(item: ReviewItem, option: Option, scan: AppScan) -> Move:
-    """The new files, the settings to fill in and the steps. Changes nothing."""
+    """The new files, the settings to fill in and the steps. Changes nothing.
+    Raises CodeChanged when the code is not what `scan` saw."""
     if scan.entry is None or scan.blockers:
         raise ValueError("an app with a blocker cannot be moved")
     repo = item.repo_path.resolve()
     requirements = posixpath.join(scan.root, "requirements.txt")
-    # What was read, so that the first step can tell whether the code has changed since.
-    read = {path: checked(repo, path) for path in [*scan.files, requirements]}
+    read = _read_as_scanned(repo, item.app_path, scan, [*scan.files, requirements])
 
     level = item.functions_auth.upper()
     adapter = (f"import azure.functions as func\nfrom {scan.module} import {scan.app_object} "
@@ -62,8 +67,27 @@ def build_move(item: ReviewItem, option: Option, scan: AppScan) -> Move:
 
 
 def write_move(move: Move, folder: Path) -> None:
-    """Into a new folder, so that the files of two moves never mix."""
-    folder.mkdir(parents=True)
+    """Into a new folder, so that the files of two moves never mix. It appears only
+    when it is complete."""
+    if folder.exists():                   # a rename would replace an empty folder
+        raise FileExistsError(f"{folder.name} is already there")
+    missing = [parent for parent in folder.parents if not parent.exists()]
+    try:
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        # Beside the target, so that the rename stays on one disk.
+        with tempfile.TemporaryDirectory(dir=folder.parent) as temporary:
+            stage = Path(temporary) / folder.name
+            stage.mkdir()
+            _write_files(move, stage)
+            stage.rename(folder)
+    except BaseException:
+        for parent in missing:            # the nearest first
+            with suppress(OSError):
+                parent.rmdir()
+        raise
+
+
+def _write_files(move: Move, folder: Path) -> None:
     written = {f"code_changes/{path}": text for path, text in move.files.items()}
     written["required_configuration.json"] = json.dumps(move.configuration, indent=2) + "\n"
     written["execution_plan.json"] = json.dumps(move.plan, indent=2) + "\n"
@@ -75,11 +99,24 @@ def write_move(move: Move, folder: Path) -> None:
             archive.write(file, path)
 
 
+def _read_as_scanned(repo: Path, app_path: str | None, scan: AppScan,
+                     paths: list[str]) -> dict[str, bytes]:
+    """The bytes of the files, once it is sure that they are the code that was checked.
+    Model calls sit between the check and the move, long enough for an edit."""
+    read = {path: checked(repo, path) for path in paths}
+    # Checked again, and then read again: the second check read the files on its own.
+    if scan_app(repo, app_path) != scan or any(
+            checked(repo, path) != data for path, data in read.items()):
+        raise CodeChanged("the code changed since it was checked")
+    return read
+
+
 def checked(repo: Path, path: str) -> bytes:
     """A file of the repository, not reached through a link."""
     file = repo / path
     if file.resolve() != file or not is_readable(file):
-        raise ValueError("a file of the app can no longer be read")
+        raise CodeChanged("the code changed since it was checked: "
+                          "a file of the app can no longer be read")
     return file.read_bytes()
 
 
@@ -105,13 +142,16 @@ def field(setting: Setting) -> dict:
 
 def _with_functions(text: str) -> str | None:
     """requirements.txt with the Functions package added, or None when it is listed."""
-    for line in text.splitlines():
-        found = PACKAGE_NAME.match(line)
-        if found and canonicalize_name(found[1]) == "azure-functions":
-            return None
+    # A line with a marker installs the package on some machines only. The brace makes
+    # such a line unreadable as a package, so it does not count as listing it.
+    if "azure-functions" in package_names(text.replace(";", " {")):
+        return None
     end = "\r\n" if "\r\n" in text else "\n"
     if text and not text.endswith(("\n", "\r")):
         text += end
+    lines = text.splitlines()
+    if lines and lines[-1].endswith("\\"):
+        text += end          # an empty line: the new one would be read as part of the last
     return f"{text}{FUNCTIONS_PACKAGE}{end}"
 
 
@@ -138,7 +178,7 @@ def _plan(item: ReviewItem, option: Option, root: str, app: str,
          schema="required_configuration.json")
     step("PROVISION_FLEX_APP", ["VALIDATE_CONFIGURATION"], True, app=app,
          region=printable(item, item.region),
-         instanceMemoryMB=int(option.id.rsplit("-", 1)[1]),      # "functions:flex-512"
+         instanceMemoryMB=int(option.memory_gib * 1024),
          prerequisites=["name availability", "supported Python version", "storage",
                         "identity", "network access"])
     step("BIND_APP_SETTINGS", ["PROVISION_FLEX_APP"], secretSource="BACKEND_VAULT")

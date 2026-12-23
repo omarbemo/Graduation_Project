@@ -199,9 +199,11 @@ def _move(item: ReviewItem, current: VmSize, keep: Option, scan: AppScan,
         best_saving=round(keep.monthly_cost - cheap, 2),
         expected={}, limits={}, fits=not problems, problems=problems,
         assumptions=[
+            *_cost_assumptions(item),
             "the cost depends on how often the app is called; "
             "the expensive case is shown first",
             "the free monthly amounts are shared by the whole subscription",
+            "only this app was checked; whatever else runs on the VM is not known",
             f"the VM uses {used:.1f} GiB of memory in all; "
             f"whether the app fits in {memory} MB must be tested first",
             *finding_texts(scan.warnings)])
