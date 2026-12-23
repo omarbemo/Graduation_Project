@@ -112,7 +112,7 @@ is in the files.
 
 | File in `--out` | What it is |
 |-----------------|------------|
-| `report.pdf` | For people. Page 1 has the total and an overview of all resources. Then each resource has its costs, its load and limits, the reasons with their quotes and links, the risks, the other options, and what was not checked. Under each outcome it shows the resource's tags, and for a proposed change it asks you to check that none speaks against it |
+| `report.pdf` | For people. Page 1 has the total and an overview of all resources. Then each resource has its costs, its load and limits, the reasons with their quotes and links, the risks, the other options, and what was not checked. Under each outcome it shows the resource's tags, and for a proposed change it asks you to check that none speaks against it. A letter that the PDF font cannot draw shows as `?`, so read such a tag in Azure |
 | `results.json` | For programs. The same results, with every option and its figures |
 | `moves/<app name>/` | Only for a proposed move to Azure Functions, one folder for each |
 

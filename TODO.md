@@ -51,6 +51,7 @@ For Function apps:
 - [ ] Try a local model (`--llm ollama`), for customers whose code must not go to an outside service. This path has not been tested.
 - [ ] Limit `repoPath` to one folder before the program is offered through a web address. Today it can name any folder on the computer.
 - [ ] A file of the app with `secret` in its name is not opened, and that is only a warning. It should rule a move out, or a person should confirm it (`optimizer/src/optimizer/code_scan.py`).
+- [ ] Print Arabic and other letters in the PDF. Today they show as `?`, for example in a tag (`optimizer/src/optimizer/report.py`).
 - [ ] When a service's daily limit is used up, stop at once and say so. Today the program waits and asks again, for every resource (`optimizer/src/optimizer/waiting.py`).
 
 Waiting for the backend team: "turn off a VM at night and on weekends".
