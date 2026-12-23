@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
-KINDS = ("fake", "groq", "nvidia", "ollama")
+KINDS = ("fake", "groq", "nvidia", "ollama", "openrouter")
 
 
 def load_dotenv(path: Path) -> None:
@@ -41,6 +41,19 @@ def make_llm(kind: str, model: str | None = None):
         # answer empty. A longer reply also needs longer than the default 60 seconds.
         return ChatNVIDIA(model=model or "nvidia/nemotron-3-ultra-550b-a55b", temperature=0,
                           max_completion_tokens=8192, timeout=240)
+    if kind == "openrouter":
+        if not os.environ.get("OPENROUTER_API_KEY", "").strip():
+            raise SystemExit(
+                "OPENROUTER_API_KEY is empty. Put OPENROUTER_API_KEY=<your key> in "
+                f"{ENV_FILE} (no spaces, no quotes needed) and save the file."
+            )
+        from langchain_openai import ChatOpenAI  # OpenRouter speaks OpenAI's protocol
+        # The key is passed on: ChatOpenAI would look for OPENAI_API_KEY. No retries, as the
+        # free account counts failed requests too. The long timeout is for the slow free model.
+        return ChatOpenAI(model=model or "nvidia/nemotron-3.5-super-vl:free",
+                          base_url="https://openrouter.ai/api/v1",
+                          api_key=os.environ["OPENROUTER_API_KEY"].strip(), temperature=0,
+                          timeout=240, max_retries=0)
     if kind == "ollama":
         from langchain_ollama import ChatOllama
         return ChatOllama(model=model or "llama3.1", temperature=0)

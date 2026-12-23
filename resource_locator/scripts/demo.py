@@ -6,6 +6,7 @@ Uses the sample resource + sample repo from tests/locator/fixtures.
   GROQ_API_KEY=... uv run --with langchain-groq python scripts/demo.py --list-models
   GROQ_API_KEY=... uv run --with langchain-groq python scripts/demo.py --llm groq --model <id>
   uv run --with langchain-ollama python scripts/demo.py --llm ollama
+  OPENROUTER_API_KEY=... uv run --with langchain-openai python scripts/demo.py --llm openrouter
 """
 import argparse
 import json
@@ -15,7 +16,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from ai_service.llm import load_dotenv, make_llm
+from ai_service.llm import KINDS, load_dotenv, make_llm
 from ai_service.locator.agent import locate
 from ai_service.locator.graph import NullGraph, RepowiseGraph
 from ai_service.locator.mini_rag_retriever import build_retriever_from_env
@@ -59,7 +60,7 @@ def load_resource(path: Path) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--llm", choices=["fake", "groq", "nvidia", "ollama"], default="fake")
+    ap.add_argument("--llm", choices=KINDS, default="fake")
     ap.add_argument("--model", help="model id for groq/ollama")
     ap.add_argument("--list-models", action="store_true", help="groq: print model ids your key can use, then exit")
     ap.add_argument("--resource", help="resource JSON file: backend shape or `az resource show` output")

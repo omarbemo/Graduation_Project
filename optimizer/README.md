@@ -29,10 +29,20 @@ That file is ignored by git. Never put a key in the repository or on the command
 | `nvidia` | NVIDIA's service | `NVIDIA_API_KEY=` | `nvidia/nemotron-3-ultra-550b-a55b` |
 | `groq` | Groq's service | `GROQ_API_KEY=` | `qwen/qwen3.8-27b` |
 | `ollama` | your own computer | none | `llama3.1` |
+| `openrouter` | OpenRouter and the company that runs the model | `OPENROUTER_API_KEY=` | `nvidia/nemotron-3.5-super-vl:free` |
 
 The commands below use `nvidia`. For another one, write its name after `--llm` and after `--extra`,
 which installs the package for it. `--model <name>` picks another model than the default. The
 measurement below used `nvidia` with its default. `ollama` has not been tried with this command.
+
+About `openrouter`:
+
+- A free account allows 50 requests a day and 20 a minute. Failed requests count too
+  ([FAQ](https://openrouter.ai/docs/faq)). One review of the fourteen examples needs about 17.
+- The free models may be overloaded. The default was the only one of four free models that answered
+  when we tried them on 2026-12-23. It took 110 seconds for one decision.
+- A free service may keep what it is sent. Use only made-up data there.
+- `--model <id>` picks another model, for example a paid one such as `z-ai/glm-5.3`.
 
 NVIDIA's model is a test model: for production, GLM or a frontier model (one of the strongest models
 that exist) will be connected.
@@ -435,7 +445,9 @@ is "needs a person".
 
 ## What leaves your computer
 
-With `--llm nvidia` or `--llm groq`, this is sent to that company's service.
+With `--llm nvidia`, `--llm groq` or `--llm openrouter`, this is sent to that company's service.
+OpenRouter passes it on to the company that runs the model. A free service may keep what it is sent,
+so use only made-up data there.
 
 **For each decision:**
 

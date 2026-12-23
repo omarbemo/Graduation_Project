@@ -440,6 +440,22 @@ def test_the_model_name_is_passed_on(world, monkeypatch):
     assert asked == [("nvidia", "some/model")]
 
 
+def test_openrouter_can_be_chosen(world, monkeypatch):
+    asked = []
+    monkeypatch.setattr(cli, "make_llm",
+                        lambda *args: asked.append(args) or Scripted(responses=[KEEP]))
+    assert world.run(None, "out", "--llm", "openrouter") == 0
+    assert asked == [("openrouter", None)]
+
+
+def test_the_openrouter_package_is_not_installed(world, capsys, monkeypatch):
+    def no_package(kind, model=None):
+        raise ImportError("No module named 'langchain_openai'")
+    monkeypatch.setattr(cli, "make_llm", no_package)
+    message = failed(world, capsys, world.run(None, "out", "--llm", "openrouter"))
+    assert "uv run --extra openrouter" in message
+
+
 def test_the_index_was_never_built(tmp_path, monkeypatch, capsys):
     world = World(tmp_path, monkeypatch)        # no pages downloaded
     message = failed(world, capsys, world.run())

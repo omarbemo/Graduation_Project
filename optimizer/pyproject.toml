@@ -18,6 +18,7 @@ dependencies = [
 nvidia = ["langchain-nvidia-ai-endpoints"]
 groq = ["langchain-groq"]
 ollama = ["langchain-ollama"]
+openrouter = ["langchain-openai"]
 
 [dependency-groups]
 dev = [

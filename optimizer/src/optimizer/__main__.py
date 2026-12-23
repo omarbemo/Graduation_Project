@@ -35,7 +35,7 @@ from optimizer.readings import same
 from optimizer.report import write_json, write_pdf
 from optimizer.waiting import WaitingModel
 
-PROVIDERS = ("groq", "nvidia", "ollama")
+PROVIDERS = ("groq", "nvidia", "ollama", "openrouter")
 MOVES = "moves"         # the folder in --out with one folder for each move
 
 

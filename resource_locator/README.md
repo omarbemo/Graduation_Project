@@ -29,7 +29,7 @@ Check: `rg --version` must print a version. Without `rg`, every locate call fail
 git clone https://github.com/omarbemo/resource_locator.git
 cd resource_locator/resource_locator    # the locator is one of the folders in this repository
 uv sync                 # creates .venv and installs app + dev dependencies
-uv run pytest -q        # expect: 212 passed, 1 skipped, 2 deselected
+uv run pytest -q        # expect: 215 passed, 2 skipped, 2 deselected
 ```
 
 The deselected tests are the integration tests: one needs a real Repowise index (see section 6), the other real Mini-RAG models (see section 6b).
@@ -105,11 +105,30 @@ uv run --with langchain-ollama python scripts/demo.py --llm ollama
 
 This path has not been tested yet.
 
+### Option D: OpenRouter (hosted, many models)
+
+OpenRouter serves models of many companies behind one address. Some of them are free.
+
+1. Create a key at https://openrouter.ai.
+2. Put it in `.env` on the line `OPENROUTER_API_KEY=` (see `.env.example`). Same rules as the Groq key.
+3. Run:
+   ```bash
+   uv run --with langchain-openai python scripts/demo.py --llm openrouter
+   uv run --with langchain-openai python scripts/ask.py --repo <folder> --llm openrouter "your question"
+   ```
+
+Good to know:
+- The default is the free model `nvidia/nemotron-3.5-super-vl:free`. It was the only one of four free models that answered when we tried them on 2026-12-23. It took 110 seconds for one decision.
+- A free account allows 50 requests a day and 20 a minute. Failed requests count too ([FAQ](https://openrouter.ai/docs/faq)).
+- The free models may be overloaded.
+- A free service may keep what it is sent. Use only made-up data there.
+- `--model <id>` picks another model, for example a paid one such as `z-ai/glm-5.3`.
+
 ### Demo flags
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--llm fake\|groq\|nvidia\|ollama` | `fake` | which model |
+| `--llm fake\|groq\|nvidia\|ollama\|openrouter` | `fake` | which model |
 | `--model <id>` | per provider | model id |
 | `--list-models` | | Groq only: print model ids and exit |
 | `--resource <file.json>` | sample Function App | resource JSON: our backend shape or raw `az resource show` output |
@@ -339,7 +358,7 @@ uv run --with langchain-groq python scripts/ask.py --repo ~/checkouts/my-repo \
   "where is the storage account configured?" --llm groq --model qwen/qwen3.8-27b
 ```
 
-Flags: `--repo <path>` (required), `--llm fake|groq|nvidia|ollama` (default `fake`), `--model <id>`, `--rag`. The fake LLM never answers, so the output is only a fallback message. Use a real model to see answers.
+Flags: `--repo <path>` (required), `--llm fake|groq|nvidia|ollama|openrouter` (default `fake`), `--model <id>`, `--rag`. The fake LLM never answers, so the output is only a fallback message. Use a real model to see answers.
 
 The model must read at least one file with `read_file` before it may answer. An answer given before any read is refused and the model is told to read first, so it cannot answer from memory. A search result alone does not count as reading.
 

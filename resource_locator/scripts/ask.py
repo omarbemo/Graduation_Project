@@ -1,6 +1,6 @@
 """Ask a question about a repo (read-only).
 
-  uv run python scripts/ask.py --repo <path> "what does this app do" [--llm fake|groq|nvidia|ollama] [--model id] [--rag]
+  uv run python scripts/ask.py --repo <path> "what does this app do" [--llm fake|groq|nvidia|ollama|openrouter] [--model id] [--rag]
 """
 import argparse
 import os
@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # scripts/ is not a package
 
-from demo import ROOT, load_dotenv, make_llm  # noqa: E402
+from demo import KINDS, ROOT, load_dotenv, make_llm  # noqa: E402
 
 from ai_service.locator.ask import ask  # noqa: E402
 from ai_service.locator.mini_rag_retriever import build_retriever_from_env  # noqa: E402
@@ -19,7 +19,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("question")
     ap.add_argument("--repo", required=True)
-    ap.add_argument("--llm", choices=["fake", "groq", "nvidia", "ollama"], default="fake")
+    ap.add_argument("--llm", choices=KINDS, default="fake")
     ap.add_argument("--model", help="model id for groq/ollama")
     ap.add_argument("--rag", action="store_true", help="use the Mini-RAG semantic retriever")
     a = ap.parse_args()

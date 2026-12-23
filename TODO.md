@@ -44,7 +44,7 @@ For Function apps:
 - [x] Add the move from a VM to Azure Functions, with the code from the `Migration` branch.
 - [x] Add changes to Function apps, and moves from a Function app to a VM.
 - [ ] Measure the decisions on all fourteen examples. The numbers in `optimizer/README.md` cover the first seven only.
-- [ ] Connect the production model: GLM or a frontier model (one of the strongest models that exist). NVIDIA's service is used for testing only. This needs a new provider in `make_llm` (`resource_locator/ai_service/llm.py`), a new measurement with `evaluate`, and a look at what the contract says about customer code.
+- [ ] Choose the production model (GLM or a frontier model, one of the strongest models that exist) and the contract, including what it says about customer code. Then measure it with `evaluate`. OpenRouter is connected (`--llm openrouter`). NVIDIA's service is used for testing only.
 - [ ] Try a local model (`--llm ollama`). Customer code should not go to an outside service, and this path has not been tested.
 - [ ] Limit `repoPath` to one folder before the program is offered through a web address. Today it can name any folder on the computer.
 
