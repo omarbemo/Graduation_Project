@@ -46,10 +46,15 @@ class WaitingModel(BaseChatModel):
 
 
 def _status(error: Exception) -> int | None:
-    """The HTTP status. NVIDIA's client gives it only at the start of the text."""
+    """The HTTP status. NVIDIA's client gives it only at the start of the text.
+    OpenRouter can report it in the body of a reply with status 200, which arrives as
+    a ValueError with that body's error."""
     for source in (error, getattr(error, "response", None)):
         status = getattr(source, "status_code", None)
         if isinstance(status, int):
             return status
+    if isinstance(error, ValueError) and error.args and isinstance(error.args[0], dict):
+        code = error.args[0].get("code")
+        return code if type(code) is int else None     # a bool is no status
     found = re.match(r"\[(\d{3})\]", str(error))
     return int(found[1]) if found else None

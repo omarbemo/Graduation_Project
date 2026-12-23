@@ -81,6 +81,27 @@ def test_any_other_error_is_raised_at_once(slept, error):
     assert slept == [] and len(model.seen) == 1
 
 
+def in_the_body(code):
+    """What langchain_openai raises when a reply with status 200 holds only an error,
+    as OpenRouter's can."""
+    return ValueError({"code": code, "message": SECRET})
+
+
+@pytest.mark.parametrize("code", [429, 502, 503, 504])
+def test_an_overload_in_the_body_of_a_reply_is_waited_for(slept, caplog, code):
+    model = Failing(errors=[in_the_body(code)])
+    assert WaitingModel(inner=model).invoke("hello").content == "done"
+    assert slept == [2] and len(model.seen) == 2
+    assert f"overloaded ({code})" in caplog.text and SECRET not in caplog.text
+
+
+@pytest.mark.parametrize("error", [
+    in_the_body(True), in_the_body("429"), in_the_body(None), ValueError({"message": SECRET}),
+    ValueError(429), ValueError(), Exception({"code": 429})])
+def test_no_status_is_read_from_any_other_argument(error):
+    assert waiting._status(error) is None
+
+
 def test_the_log_says_that_it_waits_but_not_the_text_of_the_error(slept, caplog):
     caplog.set_level(logging.INFO)
     WaitingModel(inner=Failing(errors=[Exception(OVERLOADED)])).invoke("hello")

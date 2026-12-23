@@ -119,7 +119,7 @@ OpenRouter serves models of many companies behind one address. Some of them are 
 
 Good to know:
 - The default is the free model `nvidia/nemotron-3.5-super-vl:free`. It was the only one of four free models that answered when we tried them on 2026-12-23. It took 110 seconds for one decision.
-- A free account allows 50 requests a day and 20 a minute. Failed requests count too ([FAQ](https://openrouter.ai/docs/faq)).
+- A free account allows 50 requests a day and 20 a minute ([limits](https://openrouter.ai/docs/api/reference/limits)). Failed requests count too ([pricing](https://openrouter.ai/pricing)).
 - The free models may be overloaded.
 - A free service may keep what it is sent. Use only made-up data there.
 - `--model <id>` picks another model, for example a paid one such as `z-ai/glm-5.3`.

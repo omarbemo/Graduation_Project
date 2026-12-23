@@ -37,8 +37,9 @@ measurement below used `nvidia` with its default. `ollama` has not been tried wi
 
 About `openrouter`:
 
-- A free account allows 50 requests a day and 20 a minute. Failed requests count too
-  ([FAQ](https://openrouter.ai/docs/faq)). One review of the fourteen examples needs about 17.
+- A free account allows 50 requests a day and 20 a minute
+  ([limits](https://openrouter.ai/docs/api/reference/limits)). Failed requests count too
+  ([pricing](https://openrouter.ai/pricing)). One review of the fourteen examples needs about 20.
 - The free models may be overloaded. The default was the only one of four free models that answered
   when we tried them on 2026-12-23. It took 110 seconds for one decision.
 - A free service may keep what it is sent. Use only made-up data there.

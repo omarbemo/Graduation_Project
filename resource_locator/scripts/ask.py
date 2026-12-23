@@ -20,7 +20,7 @@ def main() -> None:
     ap.add_argument("question")
     ap.add_argument("--repo", required=True)
     ap.add_argument("--llm", choices=KINDS, default="fake")
-    ap.add_argument("--model", help="model id for groq/ollama")
+    ap.add_argument("--model", help="model id (default: the provider's own)")
     ap.add_argument("--rag", action="store_true", help="use the Mini-RAG semantic retriever")
     a = ap.parse_args()
     load_dotenv(ROOT / ".env")

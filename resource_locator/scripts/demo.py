@@ -61,7 +61,7 @@ def load_resource(path: Path) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--llm", choices=KINDS, default="fake")
-    ap.add_argument("--model", help="model id for groq/ollama")
+    ap.add_argument("--model", help="model id (default: the provider's own)")
     ap.add_argument("--list-models", action="store_true", help="groq: print model ids your key can use, then exit")
     ap.add_argument("--resource", help="resource JSON file: backend shape or `az resource show` output")
     ap.add_argument("--name", help="override the resource name (default sample: orders-func)")
