@@ -184,7 +184,8 @@ def test_files_are_listed_up_to_ten(pdf_text):
     (CodeFiles(status="none", note="found in no file"), "found in no file"),
 ])
 def test_missing_files_are_explained(files, said, pdf_text):
-    assert said in pdf_text(run_of(changed(files=files)))
+    item = vm() if files and files.status == "no_repo" else vm(repo_path=Path("repo"))
+    assert said in pdf_text(run_of(changed(item, files=files)))
 
 
 def test_what_was_not_checked(pdf_text):
@@ -196,8 +197,9 @@ def test_what_was_not_checked(pdf_text):
     text = pdf_text(run_of(changed(vm(network=100))))
     assert ("unknown, so the stricter limits were used for whatever a size has less of "
             "(40% CPU, 60% memory, 40% network).") in " ".join(text.split())
-    text = pdf_text(run_of(kept(vm(network=100, user_facing=False),
-                                files=CodeFiles(status="none"))))
+    item = vm(network=100, user_facing=False, cpu_avg=10, cpu_max=30,
+              repo_path=Path("repo"))
+    text = pdf_text(run_of(kept(item, files=CodeFiles(status="none"))))
     assert "Not checked" not in text
 
 
@@ -255,8 +257,8 @@ def test_json_has_no_raw_payload(tmp_path):
 
 # --- what a reader must not be misled about ---
 
-NOT_LOOKED = ("The code: not looked at, because related files are only searched when a "
-              "change is proposed.")
+NOT_LOOKED = ("The code: related files were not searched for, because that is only done "
+              "when a change is proposed.")
 UNDECIDED = "The model gave no answer that passed the checks."
 
 
@@ -268,6 +270,7 @@ def undecided(item=None):
 
 @pytest.mark.parametrize("result", [kept(), undecided()], ids=["keep", "needs a person"])
 def test_code_that_was_not_searched_is_said(result, pdf_text):
+    result.item.repo_path = Path("repo")
     assert NOT_LOOKED in pdf_text(run_of(result))
 
 
