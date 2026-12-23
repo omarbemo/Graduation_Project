@@ -1,15 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="1316" viewBox="0 0 1240 1316" font-family="Helvetica, Arial, sans-serif"><rect width="1240" height="1316" fill="#FFFFFF"/><text x="104" y="56" font-size="34" fill="#12304A" font-weight="700" text-anchor="start" >How the resource optimizer works</text>
-<text x="104" y="88" font-size="19" fill="#4A6076" font-weight="400" text-anchor="start" >From the backend's data to a PDF, one virtual machine at a time</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="1732" viewBox="0 0 1240 1732" font-family="Helvetica, Arial, sans-serif"><rect width="1240" height="1732" fill="#FFFFFF"/><text x="104" y="56" font-size="34" fill="#12304A" font-weight="700" text-anchor="start" >How the resource optimizer works</text>
+<text x="104" y="88" font-size="19" fill="#4A6076" font-weight="400" text-anchor="start" >From the backend's data to a PDF, one Azure resource at a time</text>
 <rect x="104" y="112" width="700" height="84" rx="12" fill="#FFFFFF" stroke="#8CA0B3" stroke-width="2" stroke-dasharray="8 6"/>
 <text x="128" y="147" font-size="21" fill="#12304A" font-weight="700" text-anchor="start" >The backend team sends one JSON file</text>
-<text x="128" y="175" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >The VMs, 7 days of CPU and memory, the monthly cost, and a code repo if any</text>
+<text x="128" y="175" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >VMs and Function apps, 7 days of use, the monthly cost, and the code if any</text>
 <path d="M454 196V222" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
 <path d="M454 232l-8 -13h16z" fill="#8CA0B3"/>
 <rect x="104" y="232" width="700" height="112" rx="12" fill="#EEF3F8" stroke="#12304A" stroke-width="2" />
 <circle cx="146" cy="288" r="23" fill="#12304A"/>
 <text x="146" y="296" font-size="22" fill="#FFFFFF" font-weight="700" text-anchor="middle" >1</text>
 <text x="190" y="269" font-size="23" fill="#12304A" font-weight="700" text-anchor="start" >Check the data</text>
-<text x="190" y="298" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Are there at least 7 days of CPU and memory data?</text>
+<text x="190" y="298" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Are there at least 7 days of measurements?</text>
 <text x="190" y="323" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Without them, no advice is given.</text>
 <rect x="725.6" y="247" width="62.4" height="28" rx="14" fill="#12304A" stroke="none" stroke-width="0" />
 <text x="756.8" y="266" font-size="14" fill="#FFFFFF" font-weight="700" text-anchor="middle" >CODE</text>
@@ -18,66 +18,111 @@
 <rect x="104" y="380" width="700" height="112" rx="12" fill="#EEF3F8" stroke="#12304A" stroke-width="2" />
 <circle cx="146" cy="436" r="23" fill="#12304A"/>
 <text x="146" y="444" font-size="22" fill="#FFFFFF" font-weight="700" text-anchor="middle" >2</text>
-<text x="190" y="417" font-size="23" fill="#12304A" font-weight="700" text-anchor="start" >Calculate the options</text>
-<text x="190" y="446" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >For each VM size that could replace this one: the live Azure price,</text>
-<text x="190" y="471" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >the saving, and the expected load compared with the limits.</text>
+<text x="190" y="417" font-size="23" fill="#12304A" font-weight="700" text-anchor="start" >Scan the code</text>
+<text x="190" y="446" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Only if its code is given. Finds anything that would break in a</text>
+<text x="190" y="471" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >move, such as background jobs. It never runs the code.</text>
 <rect x="725.6" y="395" width="62.4" height="28" rx="14" fill="#12304A" stroke="none" stroke-width="0" />
 <text x="756.8" y="414" font-size="14" fill="#FFFFFF" font-weight="700" text-anchor="middle" >CODE</text>
 <path d="M454 492V518" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
 <path d="M454 528l-8 -13h16z" fill="#8CA0B3"/>
-<rect x="104" y="528" width="700" height="112" rx="12" fill="#E6F3EF" stroke="#00785F" stroke-width="2" />
-<circle cx="146" cy="584" r="23" fill="#00785F"/>
+<rect x="104" y="528" width="700" height="112" rx="12" fill="#EEF3F8" stroke="#12304A" stroke-width="2" />
+<circle cx="146" cy="584" r="23" fill="#12304A"/>
 <text x="146" y="592" font-size="22" fill="#FFFFFF" font-weight="700" text-anchor="middle" >3</text>
-<text x="190" y="565" font-size="23" fill="#00785F" font-weight="700" text-anchor="start" >Search Microsoft's guidance</text>
-<text x="190" y="594" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Finds up to 8 passages: the rules for choosing a size, and the</text>
-<text x="190" y="619" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >cases where a VM should not be resized.</text>
-<rect x="687.2" y="543" width="100.8" height="28" rx="14" fill="#00785F" stroke="none" stroke-width="0" />
-<text x="737.6" y="562" font-size="14" fill="#FFFFFF" font-weight="700" text-anchor="middle" >MINI-RAG</text>
+<text x="190" y="565" font-size="23" fill="#12304A" font-weight="700" text-anchor="start" >Calculate the options</text>
+<text x="190" y="594" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Keep, another size, turn off, or move. For each one: the live</text>
+<text x="190" y="619" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Azure price, the saving, and whether it is safe.</text>
+<rect x="725.6" y="543" width="62.4" height="28" rx="14" fill="#12304A" stroke="none" stroke-width="0" />
+<text x="756.8" y="562" font-size="14" fill="#FFFFFF" font-weight="700" text-anchor="middle" >CODE</text>
 <path d="M454 640V666" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
 <path d="M454 676l-8 -13h16z" fill="#8CA0B3"/>
-<rect x="104" y="676" width="700" height="112" rx="12" fill="#FDF0E3" stroke="#9A4A00" stroke-width="2" />
-<circle cx="146" cy="732" r="23" fill="#9A4A00"/>
+<rect x="104" y="676" width="700" height="112" rx="12" fill="#E6F3EF" stroke="#00785F" stroke-width="2" />
+<circle cx="146" cy="732" r="23" fill="#00785F"/>
 <text x="146" y="740" font-size="22" fill="#FFFFFF" font-weight="700" text-anchor="middle" >4</text>
-<text x="190" y="713" font-size="23" fill="#9A4A00" font-weight="700" text-anchor="start" >Decide</text>
-<text x="190" y="742" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Reads the options and the passages, and picks one option.</text>
-<text x="190" y="767" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >It must quote the passages as its reasons.</text>
-<rect x="687.2" y="691" width="100.8" height="28" rx="14" fill="#9A4A00" stroke="none" stroke-width="0" />
-<text x="737.6" y="710" font-size="14" fill="#FFFFFF" font-weight="700" text-anchor="middle" >AI MODEL</text>
-<path d="M454 788V826" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
-<path d="M454 836l-8 -13h16z" fill="#8CA0B3"/>
-<rect x="104" y="836" width="700" height="136" rx="12" fill="#EEF3F8" stroke="#12304A" stroke-width="2" />
-<circle cx="146" cy="904" r="23" fill="#12304A"/>
-<text x="146" y="912" font-size="22" fill="#FFFFFF" font-weight="700" text-anchor="middle" >5</text>
-<text x="190" y="873" font-size="23" fill="#12304A" font-weight="700" text-anchor="start" >Check the answer</text>
-<text x="190" y="902" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Is every quote really in the documents? Did the AI invent any</text>
-<text x="190" y="927" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >numbers? Does the chosen size fit the limits?</text>
-<rect x="725.6" y="851" width="62.4" height="28" rx="14" fill="#12304A" stroke="none" stroke-width="0" />
-<text x="756.8" y="870" font-size="14" fill="#FFFFFF" font-weight="700" text-anchor="middle" >CODE</text>
-<text x="190" y="952" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >If not, the AI is told what is wrong and tries again.</text>
-<path d="M454 972V1010" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
-<path d="M454 1020l-8 -13h16z" fill="#8CA0B3"/>
-<text x="472" y="1002" font-size="18" fill="#12304A" font-weight="700" text-anchor="start" >a change is proposed</text>
-<rect x="104" y="1020" width="700" height="112" rx="12" fill="#F0ECF9" stroke="#5B3FA0" stroke-width="2" />
-<circle cx="146" cy="1076" r="23" fill="#5B3FA0"/>
-<text x="146" y="1084" font-size="22" fill="#FFFFFF" font-weight="700" text-anchor="middle" >6</text>
-<text x="190" y="1057" font-size="23" fill="#5B3FA0" font-weight="700" text-anchor="start" >Find the related files</text>
-<text x="190" y="1086" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Searches the code repo for the files that define or deploy this VM,</text>
-<text x="190" y="1111" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >so you know what to edit.</text>
-<rect x="610.4" y="1035" width="177.6" height="28" rx="14" fill="#5B3FA0" stroke="none" stroke-width="0" />
-<text x="699.2" y="1054" font-size="14" fill="#FFFFFF" font-weight="700" text-anchor="middle" >RESOURCE LOCATOR</text>
-<path d="M454 1132V1170" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
-<path d="M454 1180l-8 -13h16z" fill="#8CA0B3"/>
-<rect x="104" y="1180" width="700" height="112" rx="12" fill="#EEF3F8" stroke="#12304A" stroke-width="2" />
-<circle cx="146" cy="1236" r="23" fill="#12304A"/>
-<text x="146" y="1244" font-size="22" fill="#FFFFFF" font-weight="700" text-anchor="middle" >7</text>
-<text x="190" y="1217" font-size="23" fill="#12304A" font-weight="700" text-anchor="start" >Write the report</text>
-<text x="190" y="1246" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >report.pdf for people and results.json for programs.</text>
-<text x="190" y="1271" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Nothing is changed in Azure.</text>
-<rect x="725.6" y="1195" width="62.4" height="28" rx="14" fill="#12304A" stroke="none" stroke-width="0" />
-<text x="756.8" y="1214" font-size="14" fill="#FFFFFF" font-weight="700" text-anchor="middle" >CODE</text>
-<path d="M103 904H62V732H92" fill="none" stroke="#9A4A00" stroke-width="3" stroke-linejoin="round"/>
-<path d="M102 732l-13 -8v16z" fill="#9A4A00"/>
-<text x="46" y="818" font-size="17" fill="#9A4A00" font-weight="700" text-anchor="middle" transform="rotate(-90 46 818)">at most 3 tries</text>
+<text x="190" y="713" font-size="23" fill="#00785F" font-weight="700" text-anchor="start" >Search Microsoft's guidance</text>
+<text x="190" y="742" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Finds the passages with the rules for these options, and the</text>
+<text x="190" y="767" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >cases where the advice should not be followed.</text>
+<rect x="687.2" y="691" width="100.8" height="28" rx="14" fill="#00785F" stroke="none" stroke-width="0" />
+<text x="737.6" y="710" font-size="14" fill="#FFFFFF" font-weight="700" text-anchor="middle" >MINI-RAG</text>
+<path d="M454 788V814" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M454 824l-8 -13h16z" fill="#8CA0B3"/>
+<rect x="104" y="824" width="700" height="112" rx="12" fill="#FDF0E3" stroke="#9A4A00" stroke-width="2" />
+<circle cx="146" cy="880" r="23" fill="#9A4A00"/>
+<text x="146" y="888" font-size="22" fill="#FFFFFF" font-weight="700" text-anchor="middle" >5</text>
+<text x="190" y="861" font-size="23" fill="#9A4A00" font-weight="700" text-anchor="start" >Decide</text>
+<text x="190" y="890" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Reads the options and the passages, and picks one option.</text>
+<text x="190" y="915" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >It must quote the passages as its reasons.</text>
+<rect x="687.2" y="839" width="100.8" height="28" rx="14" fill="#9A4A00" stroke="none" stroke-width="0" />
+<text x="737.6" y="858" font-size="14" fill="#FFFFFF" font-weight="700" text-anchor="middle" >AI MODEL</text>
+<path d="M454 936V962" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M454 972l-8 -13h16z" fill="#8CA0B3"/>
+<rect x="104" y="972" width="700" height="136" rx="12" fill="#EEF3F8" stroke="#12304A" stroke-width="2" />
+<circle cx="146" cy="1040" r="23" fill="#12304A"/>
+<text x="146" y="1048" font-size="22" fill="#FFFFFF" font-weight="700" text-anchor="middle" >6</text>
+<text x="190" y="1009" font-size="23" fill="#12304A" font-weight="700" text-anchor="start" >Check the answer</text>
+<text x="190" y="1038" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Is every quote really in the documents? Did the AI invent any</text>
+<text x="190" y="1063" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >numbers? Is the chosen option safe?</text>
+<rect x="725.6" y="987" width="62.4" height="28" rx="14" fill="#12304A" stroke="none" stroke-width="0" />
+<text x="756.8" y="1006" font-size="14" fill="#FFFFFF" font-weight="700" text-anchor="middle" >CODE</text>
+<text x="190" y="1088" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >If not, the AI is told what is wrong and tries again.</text>
+<path d="M269 1108V1182" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M269 1192l-8 -13h16z" fill="#8CA0B3"/>
+<path d="M639 1108V1182" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M639 1192l-8 -13h16z" fill="#8CA0B3"/>
+<rect x="151" y="1122" width="236" height="46" rx="0" fill="#FFFFFF" stroke="none" stroke-width="0" />
+<rect x="549" y="1122" width="180" height="46" rx="0" fill="#FFFFFF" stroke="none" stroke-width="0" />
+<text x="269" y="1140" font-size="17" fill="#12304A" font-weight="700" text-anchor="middle" >another size,</text>
+<text x="269" y="1160" font-size="17" fill="#12304A" font-weight="700" text-anchor="middle" >turn off, or move to a VM</text>
+<text x="639" y="1140" font-size="17" fill="#12304A" font-weight="700" text-anchor="middle" >move from a VM</text>
+<text x="639" y="1160" font-size="17" fill="#12304A" font-weight="700" text-anchor="middle" >to Azure Functions</text>
+<rect x="104" y="1192" width="330" height="162" rx="12" fill="#F0ECF9" stroke="#5B3FA0" stroke-width="2" />
+<rect x="122" y="1208" width="177.6" height="26" rx="13" fill="#5B3FA0" stroke="none" stroke-width="0" />
+<text x="210.8" y="1226" font-size="13.5" fill="#FFFFFF" font-weight="700" text-anchor="middle" >RESOURCE LOCATOR</text>
+<circle cx="402" cy="1222" r="17" fill="#5B3FA0"/>
+<text x="402" y="1228" font-size="16" fill="#FFFFFF" font-weight="700" text-anchor="middle" >7</text>
+<text x="122" y="1264" font-size="21" fill="#5B3FA0" font-weight="700" text-anchor="start" >Find the related files</text>
+<text x="122" y="1291" font-size="16.5" fill="#4A6076" font-weight="400" text-anchor="start" >The files that define or deploy</text>
+<text x="122" y="1314" font-size="16.5" fill="#4A6076" font-weight="400" text-anchor="start" >this resource, so you know</text>
+<text x="122" y="1337" font-size="16.5" fill="#4A6076" font-weight="400" text-anchor="start" >what to edit.</text>
+<rect x="474" y="1192" width="330" height="162" rx="12" fill="#FDF0E3" stroke="#9A4A00" stroke-width="2" />
+<rect x="492" y="1208" width="100.8" height="26" rx="13" fill="#9A4A00" stroke="none" stroke-width="0" />
+<text x="542.4" y="1226" font-size="13.5" fill="#FFFFFF" font-weight="700" text-anchor="middle" >AI MODEL</text>
+<circle cx="772" cy="1222" r="17" fill="#9A4A00"/>
+<text x="772" y="1228" font-size="16" fill="#FFFFFF" font-weight="700" text-anchor="middle" >7</text>
+<text x="492" y="1264" font-size="21" fill="#9A4A00" font-weight="700" text-anchor="start" >Read the app's code</text>
+<text x="492" y="1291" font-size="16.5" fill="#4A6076" font-weight="400" text-anchor="start" >Is there anything the scan</text>
+<text x="492" y="1314" font-size="16.5" fill="#4A6076" font-weight="400" text-anchor="start" >missed? Code checks every line</text>
+<text x="492" y="1337" font-size="16.5" fill="#4A6076" font-weight="400" text-anchor="start" >that the AI points to.</text>
+<path d="M639 1354V1394" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M639 1404l-8 -13h16z" fill="#8CA0B3"/>
+<text x="653" y="1386" font-size="16.5" fill="#12304A" font-weight="700" text-anchor="start" >nothing found</text>
+<rect x="474" y="1404" width="330" height="140" rx="12" fill="#EEF3F8" stroke="#12304A" stroke-width="2" />
+<rect x="492" y="1420" width="62.4" height="26" rx="13" fill="#12304A" stroke="none" stroke-width="0" />
+<text x="523.2" y="1438" font-size="13.5" fill="#FFFFFF" font-weight="700" text-anchor="middle" >CODE</text>
+<circle cx="772" cy="1434" r="17" fill="#12304A"/>
+<text x="772" y="1440" font-size="16" fill="#FFFFFF" font-weight="700" text-anchor="middle" >8</text>
+<text x="492" y="1476" font-size="21" fill="#12304A" font-weight="700" text-anchor="start" >Write the new files</text>
+<text x="492" y="1503" font-size="16.5" fill="#4A6076" font-weight="400" text-anchor="start" >The code changes, the list of</text>
+<text x="492" y="1526" font-size="16.5" fill="#4A6076" font-weight="400" text-anchor="start" >settings, and the steps.</text>
+<path d="M269 1354V1570" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M269 1580l-8 -13h16z" fill="#8CA0B3"/>
+<path d="M639 1544V1570" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M639 1580l-8 -13h16z" fill="#8CA0B3"/>
+<rect x="104" y="1580" width="700" height="112" rx="12" fill="#EEF3F8" stroke="#12304A" stroke-width="2" />
+<circle cx="146" cy="1636" r="23" fill="#12304A"/>
+<text x="146" y="1644" font-size="22" fill="#FFFFFF" font-weight="700" text-anchor="middle" >9</text>
+<text x="190" y="1617" font-size="23" fill="#12304A" font-weight="700" text-anchor="start" >Write the report</text>
+<text x="190" y="1646" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >report.pdf for people and results.json for programs.</text>
+<text x="190" y="1671" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Nothing is changed in Azure.</text>
+<rect x="725.6" y="1595" width="62.4" height="28" rx="14" fill="#12304A" stroke="none" stroke-width="0" />
+<text x="756.8" y="1614" font-size="14" fill="#FFFFFF" font-weight="700" text-anchor="middle" >CODE</text>
+<path d="M103 1040H62V894H92" fill="none" stroke="#9A4A00" stroke-width="3" stroke-linejoin="round"/>
+<path d="M102 894l-13 -8v16z" fill="#9A4A00"/>
+<text x="46" y="967" font-size="17" fill="#9A4A00" font-weight="700" text-anchor="middle" transform="rotate(-90 46 967)">at most 3 tries</text>
+<path d="M805 1273H850V732H816" fill="none" stroke="#9A4A00" stroke-width="3" stroke-linejoin="round"/>
+<path d="M806 732l13 -8v16z" fill="#9A4A00"/>
+<text x="870" y="902" font-size="16.5" fill="#9A4A00" font-weight="700" text-anchor="start" >The move would break</text>
+<text x="870" y="924" font-size="16.5" fill="#9A4A00" font-weight="700" text-anchor="start" >something: search and</text>
+<text x="870" y="946" font-size="16.5" fill="#9A4A00" font-weight="700" text-anchor="start" >decide again without it.</text>
 <text x="1043.0" y="238" font-size="17" fill="#12304A" font-weight="700" text-anchor="middle" >Results without a change</text>
 <rect x="912" y="260" width="262" height="68" rx="12" fill="#FFFFFF" stroke="#4A6076" stroke-width="2.5" />
 <text x="1043.0" y="289" font-size="19" fill="#4A6076" font-weight="700" text-anchor="middle" >NOT ENOUGH DATA</text>
@@ -85,18 +130,22 @@
 <path d="M805 294H902" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
 <path d="M911 294l-13 -8v16z" fill="#8CA0B3"/>
 <path d="M1175 294H1204" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
-<rect x="912" y="826" width="262" height="68" rx="12" fill="#FFFFFF" stroke="#00785F" stroke-width="2.5" />
-<text x="1043.0" y="855" font-size="19" fill="#00785F" font-weight="700" text-anchor="middle" >KEEP</text>
-<text x="1043.0" y="879" font-size="16" fill="#4A6076" font-weight="400" text-anchor="middle" >today's size is right</text>
-<path d="M805 860H902" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
-<path d="M911 860l-13 -8v16z" fill="#8CA0B3"/>
-<path d="M1175 860H1204" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
-<rect x="912" y="912" width="262" height="68" rx="12" fill="#FFFFFF" stroke="#A3341F" stroke-width="2.5" />
-<text x="1043.0" y="941" font-size="19" fill="#A3341F" font-weight="700" text-anchor="middle" >NEEDS A PERSON</text>
-<text x="1043.0" y="965" font-size="16" fill="#4A6076" font-weight="400" text-anchor="middle" >no valid answer in 3 tries</text>
-<path d="M805 946H902" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
-<path d="M911 946l-13 -8v16z" fill="#8CA0B3"/>
-<path d="M1175 946H1204" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
-<path d="M1204 294V1236H816" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
-<path d="M806 1236l13 -8v16z" fill="#8CA0B3"/>
-<text x="1012" y="1224" font-size="17" fill="#12304A" font-weight="700" text-anchor="middle" >every result goes into the report</text></svg>
+<rect x="912" y="968" width="262" height="68" rx="12" fill="#FFFFFF" stroke="#00785F" stroke-width="2.5" />
+<text x="1043.0" y="997" font-size="19" fill="#00785F" font-weight="700" text-anchor="middle" >KEEP</text>
+<text x="1043.0" y="1021" font-size="16" fill="#4A6076" font-weight="400" text-anchor="middle" >today's setup is right</text>
+<path d="M805 1002H842" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M858 1002H902" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M911 1002l-13 -8v16z" fill="#8CA0B3"/>
+<path d="M1175 1002H1204" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<rect x="912" y="1046" width="262" height="68" rx="12" fill="#FFFFFF" stroke="#A3341F" stroke-width="2.5" />
+<text x="1043.0" y="1075" font-size="19" fill="#A3341F" font-weight="700" text-anchor="middle" >NEEDS A PERSON</text>
+<text x="1043.0" y="1099" font-size="16" fill="#4A6076" font-weight="400" text-anchor="middle" >no valid answer in 3 tries</text>
+<path d="M805 1080H842" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M858 1080H902" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M911 1080l-13 -8v16z" fill="#8CA0B3"/>
+<path d="M1175 1080H1204" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<text x="1043.0" y="1138" font-size="16" fill="#4A6076" font-weight="400" text-anchor="middle" >also when no price or no</text>
+<text x="1043.0" y="1159" font-size="16" fill="#4A6076" font-weight="400" text-anchor="middle" >guidance can be found</text>
+<path d="M1204 294V1636H816" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M806 1636l13 -8v16z" fill="#8CA0B3"/>
+<text x="1012" y="1624" font-size="17" fill="#12304A" font-weight="700" text-anchor="middle" >every result goes into the report</text></svg>

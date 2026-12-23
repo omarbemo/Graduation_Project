@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1300" height="1250" viewBox="0 0 1300 1250" font-family="Helvetica, Arial, sans-serif"><rect width="1300" height="1250" fill="#FFFFFF"/><text x="60" y="56" font-size="34" fill="#12304A" font-weight="700" text-anchor="start" >How the documents are embedded and searched</text>
+<text x="60" y="88" font-size="19" fill="#4A6076" font-weight="400" text-anchor="start" >Everything here runs on your own computer, with free models</text>
+<text x="60" y="140" font-size="19" fill="#12304A" font-weight="700" text-anchor="start" >BEFORE: build the index, once</text>
+<text x="670" y="140" font-size="19" fill="#12304A" font-weight="700" text-anchor="start" >THEN: search it, for each resource</text>
+<rect x="60" y="160" width="570" height="112" rx="12" fill="#E6F3EF" stroke="#00785F" stroke-width="2" />
+<circle cx="98" cy="216" r="21" fill="#00785F"/>
+<text x="98" y="223" font-size="20" fill="#FFFFFF" font-weight="700" text-anchor="middle" >1</text>
+<text x="138" y="195" font-size="21" fill="#00785F" font-weight="700" text-anchor="start" >Download Microsoft's pages</text>
+<text x="138" y="222" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >Plain text, straight from Microsoft Learn, with</text>
+<text x="138" y="246" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >each page's address and date.</text>
+<rect x="60" y="312" width="570" height="112" rx="12" fill="#E6F3EF" stroke="#00785F" stroke-width="2" />
+<circle cx="98" cy="368" r="21" fill="#00785F"/>
+<text x="98" y="375" font-size="20" fill="#FFFFFF" font-weight="700" text-anchor="middle" >2</text>
+<text x="138" y="347" font-size="21" fill="#00785F" font-weight="700" text-anchor="start" >Cut them into passages</text>
+<text x="138" y="374" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >At headings, at most 1,500 characters, so that a</text>
+<text x="138" y="398" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >passage is about one subject. No word is lost.</text>
+<rect x="60" y="464" width="570" height="112" rx="12" fill="#E6F3EF" stroke="#00785F" stroke-width="2" />
+<circle cx="98" cy="520" r="21" fill="#00785F"/>
+<text x="98" y="527" font-size="20" fill="#FFFFFF" font-weight="700" text-anchor="middle" >3</text>
+<text x="138" y="499" font-size="21" fill="#00785F" font-weight="700" text-anchor="start" >Embed each passage</text>
+<text x="138" y="526" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >A small model turns the meaning into 384 numbers.</text>
+<text x="138" y="550" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >Similar meanings get similar numbers.</text>
+<rect x="60" y="616" width="570" height="112" rx="12" fill="#E6F3EF" stroke="#00785F" stroke-width="2" />
+<circle cx="98" cy="672" r="21" fill="#00785F"/>
+<text x="98" y="679" font-size="20" fill="#FFFFFF" font-weight="700" text-anchor="middle" >4</text>
+<text x="138" y="651" font-size="21" fill="#00785F" font-weight="700" text-anchor="start" >List the words of each passage</text>
+<text x="138" y="678" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >For exact terms that meaning can miss, such as</text>
+<text x="138" y="702" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >“P95” or “Standard_D4s_v5” (BM25).</text>
+<path d="M345 272V302" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M345 312l-8 -13h16z" fill="#8CA0B3"/>
+<path d="M345 424V454" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M345 464l-8 -13h16z" fill="#8CA0B3"/>
+<path d="M345 576V606" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M345 616l-8 -13h16z" fill="#8CA0B3"/>
+<rect x="670" y="160" width="570" height="112" rx="12" fill="#EEF3F8" stroke="#12304A" stroke-width="2" />
+<circle cx="708" cy="216" r="21" fill="#12304A"/>
+<text x="708" y="223" font-size="20" fill="#FFFFFF" font-weight="700" text-anchor="middle" >5</text>
+<text x="748" y="195" font-size="21" fill="#12304A" font-weight="700" text-anchor="start" >Write the questions</text>
+<text x="748" y="222" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >Which limits apply to this load? When should</text>
+<text x="748" y="246" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >the advice not be followed?</text>
+<rect x="658" y="300" width="594" height="136" rx="12" fill="none" stroke="#00785F" stroke-width="2" stroke-dasharray="3 6"/>
+<rect x="670" y="312" width="273" height="112" rx="12" fill="#E6F3EF" stroke="#00785F" stroke-width="2" />
+<text x="694" y="347" font-size="21" fill="#00785F" font-weight="700" text-anchor="start" >By meaning</text>
+<text x="694" y="374" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >Compare the 384</text>
+<text x="694" y="398" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >numbers: best 15</text>
+<rect x="967" y="312" width="273" height="112" rx="12" fill="#E6F3EF" stroke="#00785F" stroke-width="2" />
+<text x="991" y="347" font-size="21" fill="#00785F" font-weight="700" text-anchor="start" >By words</text>
+<text x="991" y="374" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >Count the shared</text>
+<text x="991" y="398" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >words: best 15</text>
+<rect x="670" y="464" width="570" height="112" rx="12" fill="#E6F3EF" stroke="#00785F" stroke-width="2" />
+<circle cx="708" cy="520" r="21" fill="#00785F"/>
+<text x="708" y="527" font-size="20" fill="#FFFFFF" font-weight="700" text-anchor="middle" >6</text>
+<text x="748" y="499" font-size="21" fill="#00785F" font-weight="700" text-anchor="start" >Join the two lists</text>
+<text x="748" y="526" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >A passage near the top of both lists wins.</text>
+<text x="748" y="550" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >The best 15 go on.</text>
+<rect x="670" y="616" width="570" height="112" rx="12" fill="#E6F3EF" stroke="#00785F" stroke-width="2" />
+<circle cx="708" cy="672" r="21" fill="#00785F"/>
+<text x="708" y="679" font-size="20" fill="#FFFFFF" font-weight="700" text-anchor="middle" >7</text>
+<text x="748" y="651" font-size="21" fill="#00785F" font-weight="700" text-anchor="start" >Read again and sort</text>
+<text x="748" y="678" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >A second, slower model reads the question and each</text>
+<text x="748" y="702" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >passage together, and gives the final order.</text>
+<path d="M806 272V302" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M806 312l-8 -13h16z" fill="#8CA0B3"/>
+<path d="M1103 272V302" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M1103 312l-8 -13h16z" fill="#8CA0B3"/>
+<path d="M806 424V454" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M806 464l-8 -13h16z" fill="#8CA0B3"/>
+<path d="M1103 424V454" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M1103 464l-8 -13h16z" fill="#8CA0B3"/>
+<path d="M955 576V606" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M955 616l-8 -13h16z" fill="#8CA0B3"/>
+<rect x="60" y="790" width="570" height="112" rx="12" fill="#FFFFFF" stroke="#00785F" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="84" y="828" font-size="21" fill="#00785F" font-weight="700" text-anchor="start" >The index, a folder on your computer</text>
+<text x="84" y="856" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >Passages, their numbers and their words. It is built again</text>
+<text x="84" y="880" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >only when a page or a model changes.</text>
+<path d="M345 728V780" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M345 790l-8 -13h16z" fill="#8CA0B3"/>
+<path d="M631 840H644V368H646" fill="none" stroke="#00785F" stroke-width="3" stroke-linejoin="round"/>
+<path d="M657 368l-13 -8v16z" fill="#00785F"/>
+<rect x="670" y="790" width="570" height="112" rx="12" fill="#FDF0E3" stroke="#9A4A00" stroke-width="2" />
+<text x="694" y="825" font-size="21" fill="#9A4A00" font-weight="700" text-anchor="start" >The best passages go to the AI</text>
+<text x="694" y="852" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >5 with the rules, 3 with the exceptions, and for a move</text>
+<text x="694" y="876" font-size="17" fill="#4A6076" font-weight="400" text-anchor="start" >3 for it and 3 against it. So no side is crowded out.</text>
+<path d="M955 728V780" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
+<path d="M955 790l-8 -13h16z" fill="#8CA0B3"/>
+<rect x="60" y="946" width="1180" height="262" rx="12" fill="#F7F9FB" stroke="#8CA0B3" stroke-width="1.5" />
+<text x="84" y="986" font-size="21" fill="#12304A" font-weight="700" text-anchor="start" >An example</text>
+<text x="84" y="1026" font-size="18" fill="#12304A" font-weight="700" text-anchor="start" >The question</text>
+<text x="290" y="1026" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >When should a VM resize recommendation not be adopted?</text>
+<text x="84" y="1064" font-size="18" fill="#12304A" font-weight="700" text-anchor="start" >A passage it finds</text>
+<text x="290" y="1064" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >Microsoft's list of exceptions, which includes “disaster recovery purposes”</text>
+<text x="84" y="1102" font-size="18" fill="#12304A" font-weight="700" text-anchor="start" >Why it is found</text>
+<text x="290" y="1102" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >It has the same meaning, and it shares words such as “adopted”</text>
+<text x="84" y="1140" font-size="18" fill="#12304A" font-weight="700" text-anchor="start" >What it changes</text>
+<text x="290" y="1140" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >A standby VM looks unused, and a simple rule would shrink it. With this passage</text>
+<text x="290" y="1166" font-size="18" fill="#4A6076" font-weight="400" text-anchor="start" >the AI keeps it. In our test without the passage, the AI shrank it every time.</text></svg>
