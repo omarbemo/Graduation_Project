@@ -1,65 +1,121 @@
-# Graduation Project
+# Graduation Project: Azure Resource Optimizer
 
-This project looks at how busy Azure virtual machines are and proposes which of them to
-resize, with the money, the reasons from Microsoft's documents and the code files to look at.
-It changes nothing in Azure.
+This project looks at how busy Azure resources are and proposes what to do with each one:
+keep it, change its size, turn it off or move it. It reviews two kinds of resources: virtual
+machines (VMs), which are rented computers, and Function apps, which are programs that Azure
+runs only when they are called. Each proposal comes with the money, the reasons as quotes
+from Microsoft's documentation, and either the code files to look at or, for a move to Azure
+Functions, the new files.
 
-![The workflow in seven steps: check the data, calculate the options, search Microsoft's guidance, decide, check the answer, find the related files, write the report](docs/images/workflow.png)
+**It changes nothing in Azure.** The result is a report, and a person decides.
 
 ## How it works
 
-The backend sends one JSON file. Steps 1 to 6 run for one virtual machine at a time.
+![The workflow in nine steps. Code checks the data, scans the app's code and calculates the options. Mini-RAG searches Microsoft's guidance. The AI model picks an option and code checks the answer, with at most 3 tries. For another size, turning off or a move to a VM, the resource locator then finds the related files. For a move to Azure Functions, the AI model reads the app's code: if it finds a problem, the search and the decision start again without that move, and if not, code writes the new files. At the end, code writes the report, also for the results keep, not enough data and needs a person.](docs/images/workflow.png)
 
-1. **Check the data** (normal code): is this a virtual machine the program supports, with at
-   least 7 days of CPU and memory data?
-2. **Calculate the options** (normal code): for each size that could replace this one, the
-   price, the saving or extra cost, and the expected load compared with the limits.
-3. **Search Microsoft's guidance** (Mini-RAG): find up to 8 passages about choosing a size
-   and about when not to resize.
-4. **Decide** (the AI model): pick one of the options and give quotes from the passages as
-   reasons.
-5. **Check the answer** (normal code): is each quote in the passage it names, is every number
-   one the model was given, and does the chosen size fit the limits? If not, the model is
-   told what is wrong. It gets at most 3 calls.
-6. **Find the related files** (the resource locator, which also uses the AI model): only for
-   a proposed change, and only if the input names a code repository.
-7. **Write the report** (normal code): `report.pdf` for people and `results.json` for
-   programs, with all virtual machines together.
+The backend, which collects the data from Azure, sends one JSON file. Steps 1 to 8 run for
+one resource at a time. Step 9 runs once, at the end.
 
-Each virtual machine ends with one of four results:
+1. **Check the data** (code): is this a resource the program supports, with at least 7 days of
+   measurements?
+2. **Scan the code** (code): only if the input names a folder with the app's code. The program
+   reads the code as text, never runs it, and looks for what would break in a move.
+3. **Calculate the options** (code): for each option the cost from live Azure prices, the
+   saving or extra cost, and whether it stays inside the limits.
+4. **Search Microsoft's guidance** (Mini-RAG): find passages with the rules for these options,
+   and passages that say when not to follow them.
+5. **Decide** (AI model): pick one option and quote the passages as reasons.
+6. **Check the answer** (code): is each quote really in its passage, was every number given to
+   the model, and may this option be chosen? If not, the model is told what is wrong. It gets
+   at most 3 tries.
+7. One of these two, for a proposed change:
+   - **Find the related files** (resource locator): for another size, turning off or a move to
+     a VM, find the files that define or deploy the resource. This also needs the code folder.
+   - **Read the app's code** (AI model): for a move to Azure Functions, look for problems that
+     the scan missed. Code checks that each line the model points to is really there. If there
+     is a problem, or the code could not be checked, the move is ruled out and the review goes
+     back to step 4. This happens at most once.
+8. **Write the new files** (code): only for a move to Azure Functions. The changed code, the
+   list of settings to fill in, and the steps of the move.
+9. **Write the report** (code): `report.pdf` for people and `results.json` for programs, with
+   all resources together.
 
-- **Change** (`modify` in the files): another size is proposed, with what it saves or costs.
-- **Keep:** the model chose today's size. The report warns if the VM is over a limit today.
-- **Not enough data:** there is less than 7 days of CPU or memory data. The model is not
-  asked.
-- **Needs a person:** no answer passed the checks in 3 calls, the resource is not a
-  supported VM, the document search found nothing, or the review stopped with an error.
+## The possible results
+
+| Result | In `results.json` | Meaning |
+|--------|-------------------|---------|
+| Change the size | `modify` | Another VM size, or another memory size for a Function app |
+| Turn off | `shutdown` | Nothing seems to use this VM |
+| Move to Azure Functions | `migrate` | The VM's app can run as a Function app. The new files are written |
+| Move to a VM | `migrate` | A VM is cheaper for this Function app. Its code must be changed by hand |
+| Keep | `keep` | The model chose today's setup. The report warns if a limit is exceeded today |
+| Not enough data | `insufficient_data` | Less than 7 days of the needed measurements. The model is not asked |
+| Needs a person | `needs_review` | No answer passed the checks, the resource is not supported, a price or guidance was missing, the code changed during the review, or the review stopped with an error |
+
+## How the documents are embedded and searched
+
+An AI model can make up a rule. So the program gives it passages from Microsoft's own pages,
+and every reason must quote one of them. Finding fitting passages and giving them to a model
+is called retrieval-augmented generation (RAG).
+
+![How the documents are embedded and searched. Before, once: download Microsoft's pages, cut them into passages, turn the meaning of each passage into 384 numbers, list its words, and store all of it in an index on this computer. Then, for each resource: write the questions, search by meaning and by words, join the two lists, let a second model read and sort the best 15, and give the best passages to the AI. An example shows how a passage with Microsoft's exceptions keeps a standby VM from being made smaller.](docs/images/documents.png)
+
+- **The pages:** ten pages from Microsoft Learn about VMs, Azure Functions and their costs.
+  They are listed in [`sources.json`](optimizer/src/optimizer/data/sources.json).
+- **Passages:** each page is cut at its headings into passages of at most 1,500 characters.
+- **Search by meaning:** a small model, `BAAI/bge-small-en-v1.5`, turns each passage into 384
+  numbers. This is called embedding. Texts with a similar meaning get similar numbers.
+- **Search by words:** BM25, a classic formula, scores the words that a question and a passage
+  share. It finds exact terms that the search by meaning can miss.
+- **Joining the two lists:** a passage gets points for its place in each list, 1 / (60 + place),
+  and the points are added. This is called reciprocal rank fusion (RRF).
+- **Sorting again:** a second, slower model, `bge-reranker-v2-m3`, reads the question together
+  with each of the best 15 passages and gives the final order.
+
+The model then gets the best 5 passages with rules and the best 3 with exceptions. When turning
+off is an option it gets up to 3 more, and when a move can be chosen up to 6 more: 3 for the
+move and 3 against it. The index and both search models run on your own computer.
 
 ## The three folders
 
 | Folder | What it is |
 |--------|------------|
-| [`optimizer/`](optimizer/) | The workflow above: the calculator, the checks, the model's decision and the report. Start here. |
-| [`resource_locator/`](resource_locator/) | Resource-to-code locator. It takes one Azure resource as JSON and a local checkout of a repo, and returns the files that define, deploy or implement that resource, with evidence for each file. It also answers free-text questions about a repo (`POST /ask`). |
-| [`Mini-RAG/`](Mini-RAG/) | Retrieval module: hybrid search (dense embeddings and BM25, fused with RRF, then an ONNX reranker) over uploaded documents. It also has `doc_index`, which searches guidance pages, and `repo_index`, an incremental code indexer for whole repositories. |
+| [`optimizer/`](optimizer/) | The workflow above: the calculator, the checks, the decision, the files of a move and the report. Start here. |
+| [`Mini-RAG/`](Mini-RAG/) | The search module. `doc_index` searches the guidance pages, and `repo_index` searches the code of a repository. |
+| [`resource_locator/`](resource_locator/) | Takes one Azure resource and a folder with code, and returns the files that define, deploy or implement that resource, with evidence for each file. It can also answer questions about a repository. |
 
-## How they connect
+How they work together:
 
-- `optimizer` uses both other folders as Python libraries. `Mini-RAG`'s `doc_index` finds
-  the passages in step 3. `resource_locator` finds the files in step 6, and its model setup
-  and `.env` file are shared.
-- The locator can also use Mini-RAG by itself. When it cannot find a resource by its name,
-  an AI search takes over. With `LOCATOR_RAG=1`, that search starts from files that
-  `repo_index` finds by meaning.
+- `optimizer` uses the other two as Python libraries: Mini-RAG's `doc_index` for the search in
+  step 4, and the locator to find the related files in step 7.
+- `optimizer` also takes its model setup and the file with the keys, `resource_locator/.env`,
+  from the locator.
+- The locator can use Mini-RAG too. With `LOCATOR_RAG=1`, it starts from files that
+  `repo_index` finds by meaning when the name of a resource is in no file.
 
-## Run the whole workflow
+## Workflow and agent
 
-You need Python 3.11 or newer, [uv](https://docs.astral.sh/uv/),
-[ripgrep](https://github.com/BurntSushi/ripgrep) and an NVIDIA API key.
+Both words are used for programs with an AI model, and this project has one of each. Both are
+built with LangGraph, a library that connects steps into a graph.
 
-1. Copy `resource_locator/.env.example` to `resource_locator/.env` (if you do not have it
-   yet) and put your key on the `NVIDIA_API_KEY=` line. Git ignores that file.
-2. Run:
+- **The optimizer is a workflow.** Its steps and their order are fixed in code. The model
+  answers one question at a time, and code checks each answer.
+- **The locator has an agent in it.** Here the model chooses its own next step. It can read a
+  file, search for a text or list a folder, as often as it needs, up to a limit of 25 steps.
+  It cannot change anything.
+
+## Quick start
+
+You need Python 3.11 or newer, [uv](https://docs.astral.sh/uv/) (installs the packages),
+[ripgrep](https://github.com/BurntSushi/ripgrep) (searches files) and an API key from
+[NVIDIA](https://build.nvidia.com), whose service runs the AI model.
+
+1. Clone this repository.
+2. Copy `resource_locator/.env.example` to `resource_locator/.env` and put your key on the
+   `NVIDIA_API_KEY=` line. Git ignores that file.
+3. Download the guidance pages and build the index. The first time, this also downloads the two
+   search models, about 700 MB.
+4. Review the fourteen made-up examples.
 
 ```bash
 cd optimizer
@@ -67,9 +123,18 @@ uv run python -m optimizer docs
 uv run --extra nvidia python -m optimizer run examples/resources.json --out out --llm nvidia
 ```
 
-The report is `optimizer/out/report.pdf`. The input format, the limits, what is sent to the
-model's service and how good the decisions were are in
-[`optimizer/README.md`](optimizer/README.md).
+The report is `optimizer/out/report.pdf`. If a run wrote the files of a move, the next run needs
+another `--out` folder, so that they never mix.
+
+With `--llm nvidia`, data about the resources and parts of their code are sent to NVIDIA. See
+[what leaves your computer](optimizer/README.md#what-leaves-your-computer). The input format, the
+limits and all commands are also in [`optimizer/README.md`](optimizer/README.md).
+
+## Measured results
+
+We reviewed seven made-up VMs three times, before turning off, moves and Function apps were added.
+The decision matched the expected one for 7 of 7 VMs in each run. This is a small test, and it says
+nothing about the newer parts; see [the measurement](optimizer/README.md#the-measurement).
 
 ## Tests
 
@@ -81,22 +146,14 @@ cd ../resource_locator && uv sync --inexact && uv run pytest -q
 cd ../Mini-RAG && uv sync --inexact && uv run pytest -q
 ```
 
-To use search by meaning in the locator on its own, add Mini-RAG for one command. This
-leaves the locator's locked packages as they are:
-
-```bash
-cd resource_locator
-export LOCATOR_RAG=1
-uv run --with-editable ../Mini-RAG python scripts/demo.py --rag
-```
-
-The first time, this downloads the search models. A traceback from Qdrant can appear when
-the program ends; the result above it is complete. For the server, add the same
-`--with-editable ../Mini-RAG` to the command in the locator's README (a single worker).
-The settings are in [`resource_locator/README.md`](resource_locator/README.md), section
-"Semantic search with Mini-RAG".
+The locator and Mini-RAG can also be used on their own. See
+[the locator's README](resource_locator/README.md) and [Mini-RAG's README](Mini-RAG/README.md).
 
 ## Authors
 
-- Omar Bassam
-- omartarek2423
+- **Omar Bassam:** Mini-RAG and the resource locator.
+- **omartarek2423:** the first LangGraph workflow for VM costs, with live Azure prices and the
+  PDF report, and the `Migration` branch: the generator for the files of a move, the steps of a
+  move, the settings form and the example `orders-app`.
+
+The optimizer joins both.

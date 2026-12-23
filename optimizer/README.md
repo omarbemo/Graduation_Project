@@ -1,23 +1,19 @@
 # Resource Optimizer
 
-One command reads the backend's JSON about a list of Azure virtual machines and writes a
-report that says, for each one:
+One command reads the backend's JSON file about a list of Azure virtual machines (VMs) and
+Function apps and writes a report. For each resource the report proposes to keep it, change its
+size, turn it off or move it, or it says why there is no proposal. Nothing is changed in Azure.
 
-- **keep** it as it is,
-- **resize** it (with the new size and the money saved or added),
-- **not enough data**, or
-- **needs a person**, when the program could not reach a decision it can defend.
+The steps, the possible results and the document search are explained in the
+[main README](../README.md#how-it-works). This file has the details:
 
-Nothing is changed in Azure. The report is a proposal.
-
-This is step 1 of the project. It reviews virtual machines only.
-
-## How it works
-
-![The workflow in seven steps: check the data, calculate the options, search Microsoft's guidance, decide, check the answer, find the related files, write the report](../docs/images/workflow.png)
-
-The steps and the four results are explained in the
-[main README](../README.md#how-it-works).
+- [Set up](#set-up) and [commands](#commands)
+- [What the program writes](#what-the-program-writes) and [the settings form](#the-settings-form)
+- [Input](#input): every field the backend can send, with a complete example
+- [When each change is offered](#when-each-change-is-offered) and
+  [what a move needs from the code](#what-a-move-needs-from-the-code)
+- [What leaves your computer](#what-leaves-your-computer) and [known limits](#known-limits)
+- [The measurement](#the-measurement) and [tests](#tests)
 
 ## Set up
 
@@ -28,161 +24,421 @@ You need Python 3.11 or newer, [uv](https://docs.astral.sh/uv/) and
 The model's key goes into `resource_locator/.env` (copy `resource_locator/.env.example`).
 That file is ignored by git. Never put a key in the repository or on the command line.
 
-| `--llm` | Where the model runs | Line in `.env` |
-|---------|----------------------|----------------|
-| `nvidia` | NVIDIA's service | `NVIDIA_API_KEY=` |
-| `groq` | Groq's service | `GROQ_API_KEY=` |
-| `ollama` | your own computer | none |
+| `--llm` | Where the model runs | Line in `.env` | Default model |
+|---------|----------------------|----------------|---------------|
+| `nvidia` | NVIDIA's service | `NVIDIA_API_KEY=` | `nvidia/nemotron-3-ultra-550b-a55b` |
+| `groq` | Groq's service | `GROQ_API_KEY=` | `qwen/qwen3.8-27b` |
+| `ollama` | your own computer | none | `llama3.1` |
 
-`--model <name>` picks another model than the provider's default. The measurement below
-used `nvidia` with its default, `nvidia/nemotron-3-ultra-550b-a55b`. `groq` and `ollama`
-have not been tried with this command.
+The commands below use `nvidia`. For another one, write its name after `--llm` and after `--extra`,
+which installs the package for it. `--model <name>` picks another model than the default. The
+measurement below used `nvidia` with its default. `groq` and `ollama` have not been tried with this
+command.
 
 ## Commands
 
-Download the guidance pages and build the search index. Do this once, and again when you
-want newer pages. The first time it also downloads the search models.
+**`docs`** downloads the guidance pages and builds the search index. Do this once, and again
+when you want newer pages. The first time it also downloads the two search models (about
+700 MB). Pages and index are kept in `~/.cache/resource_optimizer`, or in the folder that the
+environment variable `OPTIMIZER_HOME` names.
 
 ```bash
 uv run python -m optimizer docs
 ```
 
-Review the VMs of a file:
+**`run`** reviews the resources of a file:
 
 ```bash
 uv run --extra nvidia python -m optimizer run examples/resources.json --out out --llm nvidia
 ```
 
-This writes `out/report.pdf` (for people) and `out/results.json` (for the backend) and
-prints one line per VM. The exit code is 0 when the review finished, and 2 for a setup
-problem such as a missing key, a bad input file or a folder that cannot be written.
+It prints one line per resource and writes the files into the `--out` folder. The exit code is
+0 when the review finished, and 2 for a setup problem such as a missing key, a bad input file or
+a folder that cannot be written.
 
-Measure the decisions on the seven examples (this works only in a checkout of the
-repository):
+**`evaluate`** reviews the fourteen examples and counts the decisions that match the expected
+ones in [`examples/expected.json`](examples/expected.json). It works only in a checkout of the
+repository:
 
 ```bash
 uv run --extra nvidia python -m optimizer evaluate --llm nvidia --runs 3 --out out/evaluation
 ```
 
-It prints one line per VM and run, and one total per run. The PDF and JSON it leaves in
-`--out` are those of the last run. The exit code is 0 whatever the count is.
+It prints one line per resource and run, and one total per run. The files it leaves in `--out`
+are those of the last run. The exit code is 0 whatever the count is.
+
+**When the model's service is overloaded** (HTTP status 429, 502, 503 or 504), the program waits
+and asks again. It makes at most 5 attempts for each call, with 2, 4, 8 and 16 seconds between
+them. After that the call counts as failed.
+
+**Calls for one resource.** A decision takes at most 3 calls. Reading the code before a move takes
+at most 2. If the move is then ruled out, there is one more decision with at most 3 calls. The
+file search has its own limit of 25 steps.
+
+## What the program writes
+
+| File in `--out` | What it is |
+|-----------------|------------|
+| `report.pdf` | For people. Page 1 has the total and an overview of all resources. Then each resource has its costs, its load and limits, the reasons with their quotes and links, the risks, the other options, and what was not checked |
+| `results.json` | For programs. The same results, with every option and its figures |
+| `moves/<app name>/` | Only for a proposed move to Azure Functions, one folder for each |
+
+An earlier `report.pdf` and `results.json` in the folder are replaced. But if the folder already
+has a `moves` folder, the command stops before the first model call, so that the files of two runs
+never mix. Give another `--out` folder then. `--out` must also not be inside a repository that is
+reviewed.
+
+This is the folder of a move for the example `quotes-vm-10`, whose app is in the folder `backend/`
+of its repository:
+
+```
+moves/quotes-vm-10-func/
+  code_changes/
+    backend/function_app.py        new: hands each web request to the existing app
+    backend/host.json              new: the settings of Azure Functions itself
+    backend/requirements.txt       the app's own list of packages, plus azure-functions
+  required_configuration.json      the settings the app needs: names only, never values
+  execution_plan.json              the steps of the move
+  move.zip                         all the files above
+```
+
+- `requirements.txt` is missing here if the app's own list already names `azure-functions`.
+- The name comes from the VM: lower case, with `-func` at the end. If that name is taken in this
+  run, it gets `-2`, `-3` and so on.
+- `execution_plan.json` has 12 steps, from checking the repository to turning the VM off. Five of
+  them need a person's approval, and the report explains each step. This program does not carry
+  out any of them.
+- Your own code is not changed. The new files have never been run with your app, so build and test
+  it first.
+
+## The settings form
+
+An app reads settings such as the address of its database. After a move somebody has to enter
+them again. The form in [`settings_form/`](settings_form/) shows one field for each setting that
+the code scan found. It is a preview for the frontend team: it checks what you type, and it saves
+and sends nothing. So use sample values only.
+
+1. **Try it with the sample settings.** Start a small web server on your own computer, from the
+   `optimizer/` folder:
+
+   ```bash
+   uv run python -m http.server 8000 --bind 127.0.0.1 --directory settings_form
+   ```
+
+   Open <http://127.0.0.1:8000> in a browser. Ctrl+C stops the server. A double click on
+   `index.html` is not enough: browsers do not load the parts of such a page without a server.
+2. **Or use the settings of your own move.** Put the form and the move's
+   `required_configuration.json` into one folder, with the name of your move in the third line:
+
+   ```bash
+   mkdir -p out/form
+   cp settings_form/index.html settings_form/configuration.mjs out/form/
+   cp out/moves/quotes-vm-10-func/required_configuration.json out/form/
+   uv run python -m http.server 8000 --bind 127.0.0.1 --directory out/form
+   ```
+
+3. **Fill it in.** Each row has the name of a setting and a field for its value. What may be a
+   secret is hidden while you type. A port must be from 1 to 65535. A field may stay empty only if
+   the code has a default for it. "Add setting" adds a row for a setting that the scan did not find.
+4. **Press "Validate example".** The browser points to a required field that is empty or a port
+   that is out of range, and no name may appear twice. If all is well, the page says "Example
+   validated locally. No settings were saved or sent."
+
+The form needs no internet connection: it loads only the two files beside it.
+
+To use it for real, the frontend calls `mountConfiguration(container, schema, save)` from
+[`configuration.mjs`](settings_form/configuration.mjs). `schema` is the content of
+`required_configuration.json`. `save` is the frontend's own function: it gets the names and values
+and must send them to the backend only. An optional setting that was left empty is not passed on,
+so that the default in the code stays in use.
 
 ## Input
 
-One JSON file. [`examples/resources.json`](examples/resources.json) is a full example.
+One JSON file with three lists: `resources`, `metrics` (how busy each one was) and `costs`. This is
+a complete example with a VM and a Function app. Saved as a file in the folder `examples/`, it
+also finds the code of both apps. [`examples/resources.json`](examples/resources.json) has fourteen
+resources.
 
 ```json
 {
-  "resources": [{
-    "id": "vm-1",
-    "azureResourceId": "/subscriptions/.../virtualMachines/web-vm-01",
-    "name": "web-vm-01",
-    "type": "Microsoft.Compute/virtualMachines",
-    "region": "eastus",
-    "vmSize": "Standard_D4s_v5",
-    "tags": {},
-    "properties": {"storageProfile": {"osDisk": {"osType": "Linux"}}},
-    "repoPath": "repos/web-app",
-    "userFacing": true
-  }],
-  "metrics": [{
-    "azureResourceId": "/subscriptions/.../virtualMachines/web-vm-01",
-    "window": {"from": "2026-12-07T00:00:00.000Z", "to": "2026-12-14T00:00:00.000Z"},
-    "metrics": [
-      {"name": "Percentage CPU", "statistics": {"sampleCount": 168, "p95": 18}},
-      {"name": "Available Memory Percentage", "statistics": {"sampleCount": 168, "min": 74}}
-    ]
-  }],
-  "costs": [{
-    "azureResourceId": "/subscriptions/.../virtualMachines/web-vm-01",
-    "monthlyCost": 140.16,
-    "currency": "USD"
-  }]
+  "resources": [
+    {
+      "id": "vm-10",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/quotes-vm-10",
+      "name": "quotes-vm-10",
+      "type": "Microsoft.Compute/virtualMachines",
+      "region": "eastus",
+      "vmSize": "Standard_D2s_v5",
+      "properties": {"storageProfile": {"osDisk": {"osType": "Linux"}}},
+      "tags": {"traffic": "a few requests an hour"},
+      "userFacing": true,
+      "repoPath": "repos/orders-app",
+      "appPath": "backend/main.py",
+      "functionsAuth": "function"
+    },
+    {
+      "id": "fn-14",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Web/sites/search-fn-14",
+      "name": "search-fn-14",
+      "type": "Microsoft.Web/sites",
+      "kind": "functionapp,linux",
+      "region": "eastus",
+      "properties": {"plan": "FlexConsumption", "instanceMemoryMB": 2048},
+      "tags": {},
+      "userFacing": true,
+      "repoPath": "repos/search-app"
+    }
+  ],
+  "metrics": [
+    {
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/quotes-vm-10",
+      "window": {"from": "2026-12-07T00:00:00.000Z", "to": "2026-12-14T00:00:00.000Z"},
+      "metrics": [
+        {"name": "Percentage CPU", "statistics": {"sampleCount": 168, "avg": 2, "p95": 4, "max": 6}},
+        {"name": "Available Memory Percentage", "statistics": {"sampleCount": 168, "min": 80}},
+        {"name": "Network Out Total", "statistics": {"sampleCount": 168, "p95": 3600000}}
+      ]
+    },
+    {
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Web/sites/search-fn-14",
+      "window": {"from": "2026-12-07T00:00:00.000Z", "to": "2026-12-14T00:00:00.000Z"},
+      "metrics": [
+        {"name": "OnDemandFunctionExecutionCount", "statistics": {"sampleCount": 168, "avg": 21000, "p95": 21600}},
+        {"name": "OnDemandFunctionExecutionUnits", "statistics": {"sampleCount": 168, "avg": 21504000000, "p95": 22118400000}},
+        {"name": "MemoryWorkingSet", "statistics": {"sampleCount": 168, "max": 1468006400}}
+      ]
+    }
+  ],
+  "costs": [
+    {
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/quotes-vm-10",
+      "monthlyCost": 70.08,
+      "currency": "USD"
+    }
+  ]
 }
 ```
 
-**`resources[]`** needs `id`, `azureResourceId`, `name`, `type`, `region` and the VM size
-(`vmSize`, or `properties.hardwareProfile.vmSize`; without a size the VM is reported as
-"needs a person"). The `region` may be written as `eastus`, `East US` or `EastUS`: white
-space and letter case do not matter. These fields are optional, and they change the advice:
+### `resources[]`: for every resource
+
+`id`, `azureResourceId`, `name`, `type` and `region` are required. If one of them is missing, or if
+an ID appears twice, the whole file is refused. The `region` may be written as `eastus`, `East US`
+or `EastUS`. These fields are optional, and they change the advice:
 
 | Optional field | What it does | Without it |
 |----------------|--------------|------------|
 | `tags` | Sent to the model. A tag can be the only sign that a quiet VM must stay as it is, such as a disaster-recovery standby | The model sees no tags |
-| `properties.storageProfile.osDisk.osType` (or `properties.osType`) | `Windows` or `Linux`, for the price | Priced as **Linux**, also if it is Windows. The report says so |
-| `properties.licenseType` | `Windows_Server` or `Windows_Client`: you already own the licence | A Windows VM is priced with the licence |
-| `userFacing` | `true` if people wait for this VM's answers, `false` if not | Treated as user-facing |
-| `repoPath` | A checkout of the code, as an absolute path or relative to the input file | No related files in the report |
+| `userFacing` | `true` if people wait for this resource's answers, `false` if not | Treated as user-facing, with the stricter limits |
+| `repoPath` | A folder with the code, as an absolute path or relative to the input file | No related files and no move |
+| `appPath` | The app's file or folder inside `repoPath` | The program looks for the app itself. If it finds several, no move can be chosen |
+| `resourceGroup` | A search word for the file search | Taken from `azureResourceId` |
+| `category` | Tells the file search what kind of resource this is | `virtual_machine` or `function_app` |
 | `deletedAt` | Set for a deleted resource, which is then not reviewed | Reviewed |
 
-**`metrics[]`**: at least **7 days of hourly samples**. Each entry names its VM
-(`azureResourceId`) and **must say its time span** in `window.from` and `window.to`.
-Without a `window` the VM counts as having 0 hours of data and gets "not enough data".
+### `resources[]`: for a VM
 
-| Metric | Statistic to send | Needed |
-|--------|-------------------|--------|
-| `Percentage CPU` | `p95` | yes |
-| `Available Memory Percentage` (or `Available Memory Bytes`) | the **lowest** value (`min`), or its `p1`. **Not** `p95` or `p99` | yes |
-| `Network Out Total` (bytes) | `p95` | no |
-| `Network In Total` | | may be sent; this version does not use it |
+The `type` is `Microsoft.Compute/virtualMachines`.
 
-Why the lowest memory: the metric says how much memory is **free**. The busiest moment is
-when the least is free. A high percentile of free memory would describe a quiet moment and
-make the VM look smaller than it needs to be.
+| Field | What it does | Without it |
+|-------|--------------|------------|
+| `vmSize` (or `properties.hardwareProfile.vmSize`) | Today's size. If both are given, they must agree | "Needs a person" |
+| `properties.storageProfile.osDisk.osType` (or `properties.osType`) | `Windows` or `Linux`, for the price | Priced as **Linux**, also if it is Windows. The report says so |
+| `properties.licenseType` | `Windows_Server` or `Windows_Client`: you already own the licence | A Windows VM is priced with the licence |
+| `functionsAuth` | Who may call the app after a move to Azure Functions. `function`: each caller needs a key. `anonymous`: everyone, so the app must check its users itself | `function` |
 
-Every statistic needs its `sampleCount`. A CPU or memory figure from fewer than 84
+Any other value of `functionsAuth` is refused, because a wrong guess could open an app to everyone.
+
+### `resources[]`: for a Function app
+
+The `type` is `Microsoft.Web/sites`. All three fields are needed. Without one of them the result is
+"needs a person".
+
+| Field | Value |
+|-------|-------|
+| `kind` (or `properties.kind`) | Must contain `functionapp`, for example `functionapp,linux` |
+| `properties.plan` (or `plan`) | `FlexConsumption`. In this plan you pay for each execution and for the memory in use while the app runs |
+| `properties.instanceMemoryMB` | `512`, `2048` or `4096`: the memory of one instance. An instance is one running copy of the app |
+
+Other plans are not supported. The older Consumption plan bills by observed memory, so its CPU use
+cannot be worked out.
+
+### `metrics[]`
+
+One entry for each resource, named by `azureResourceId` (or `resourceId`, which is the resource's
+`id`). It needs **at least 7 days**, best with one sample per hour. `window.from` and `window.to`
+**must say its time span**. Without a `window` the resource counts as having 0 hours of data and
+gets "not enough data". If there are several entries for one resource, the longest is used.
+
+`p95` is the value that 95% of the samples do not exceed. It stands for the busy hours without the
+rarest peaks.
+
+For a VM:
+
+| Metric | Unit | Statistics | Needed |
+|--------|------|------------|--------|
+| `Percentage CPU` | percent | `p95` | yes |
+| | | `avg` and `max` | Only for turning off and moves. Without them, neither is offered |
+| `Available Memory Percentage` (or `Available Memory Bytes`) | percent (or bytes) | the **lowest** value `min`, or `p1`, which is used if both are given. **Not** `p95` or `p99` | yes |
+| `Network Out Total` | bytes in one sample | `p95` | Only for turning off. Without it, the network is not checked |
+| `Network In Total` | | | May be sent. This version does not use it |
+
+Why the lowest memory: the metric says how much memory is **free**. The busiest moment is when the
+least is free. A high percentile of free memory would describe a quiet moment and make the VM look
+smaller than it needs to be.
+
+For a Function app:
+
+| Metric | Unit | Statistics | Needed |
+|--------|------|------------|--------|
+| `OnDemandFunctionExecutionCount` | executions in one sample | `avg` and `p95` | yes |
+| `OnDemandFunctionExecutionUnits` | megabyte-milliseconds in one sample. 1,024,000 of them are one GB-second, which is 1 GB of memory in use for one second | `avg` and `p95` | yes |
+| `MemoryWorkingSet` | bytes, of one instance | `max` | no. Without it, a smaller memory size cannot be chosen |
+
+Every metric except `MemoryWorkingSet` also needs its `sampleCount`. A figure from fewer than 84
 samples counts as missing.
 
-**`costs[]`**: `azureResourceId`, `monthlyCost`, `currency`. All rows must use the same
-currency. `monthlyCost` must be the VM's **compute cost only**. The whole figure is scaled
-to the new size, so a bill that includes disks makes the saving look too big. A VM without
-a row is priced from the list price.
+A Function app's load of a month is worked out from what was measured, so a missing sample counts as
+no use. If more than 5% of the samples are missing, the report says that the load may be higher.
 
-## The limits
+### `costs[]`
 
-A size is only proposed if the expected load on it stays inside these limits.
+`azureResourceId`, `monthlyCost` and `currency` (`USD` if it is missing). There may be one row for
+each resource, and all rows must use the same currency. `monthlyCost` must be the **compute cost
+only**. The program scales the whole figure for a new size, so a bill that includes disks makes the
+saving look too big. A resource without a row, or with a cost of 0, is priced from the list price.
 
-| What gets smaller, on which VM | CPU | Network | Memory |
-|--------------------------------|-----|---------|--------|
-| The new size has less of it, and the VM is user-facing or unknown | 40% | 40% | 60% |
-| Everything else (not user-facing, or it does not get smaller) | 80% | 80% | 80% |
+## When each change is offered
 
-A VM whose CPU or memory is above 80% today is too small. Then only sizes with the same
-or double the vCPUs are considered, also if they cost more.
+The calculator works out the options and their figures. The model can only choose an option that
+fits.
+
+**Another VM size.** Normally these are cheaper sizes with a quarter, half or the same number of
+vCPUs (processor cores of a VM). A VM whose CPU or memory is above 80% today is too small. Then only
+sizes with the same or double the vCPUs are considered, also if they cost more. The model gets at
+most six sizes.
+
+**Turn off a VM.** Offered when nothing seems to use it. The CPU figures are added up over all
+vCPUs, in percent of one core: `max` may be at most 2 and `p95` must be below 3. So a VM with 2 vCPUs
+may never have been above 1%. The outgoing network must be below 2% of what its size can send. This
+follows the shutdown rule of Azure Advisor, Microsoft's advice service, but takes the highest CPU of
+the whole week. Without the CPU's `avg` and `max` or without the network figure, it is not offered.
+
+**Move a VM's app to Azure Functions.** Offered with 512 MB and 2,048 MB of memory, if the input has
+the code and the `avg` and `max` of the CPU, and if the VM is not above 80% today. If there is no
+Flex Consumption price for the region, no move is offered, and the VM is still reviewed. (A Function
+app without this price is reported as "needs a person".) The cost depends on how often the app is
+called, so it is a range. In the cheap case only the CPU use above 5% is paid. In the
+expensive case enough instances for the busiest moment run all month. The move can be chosen only if
+the scan finds nothing that stops it and even the expensive case costs no more than today.
+
+**Another memory size for a Function app.** Smaller sizes are offered if they can save money. The
+next larger one is offered if more than 80% of the memory is in use. A smaller size also has less
+CPU, so a run can take longer. That is why its saving is shown as a range that starts at 0.
+
+**Move a Function app to a VM.** The three cheapest Linux sizes that carry the busy load and cost less
+than today. One of them can be chosen only if the input has the code and every function in it is
+started by a web request. A VM has no other triggers, such as a timer or a queue.
+
+The expected load must stay inside these limits:
+
+| What is offered, for which resource | CPU | Network | Memory |
+|-------------------------------------|-----|---------|--------|
+| A VM size, for what the new size has less of, if the VM is user-facing or this is unknown | 40% | 40% | 60% |
+| A VM size, in all other cases | 80% | 80% | 80% |
+| A VM for a Function app that is user-facing or this is unknown | 40% | not checked | 60% |
+| A VM for any other Function app | 80% | not checked | 80% |
+| Less memory for a Function app that is user-facing or this is unknown | | | 60% |
+| Another memory size, in all other cases | | | 80% |
 
 Money:
 
-- With a bill, the new cost is the bill scaled by how much the list price changes.
-- Without a bill (or with a bill of 0), the report uses the pay-as-you-go list price for
-  730 hours and says so.
-- Only **compute** is priced. Disks, IP addresses, storage, monitoring, reservations and
-  savings plans are not.
+- With a bill, the cost of a new VM size is the bill scaled by how much the list price changes.
+- Without a bill (or with a bill of 0), the report uses the pay-as-you-go list price and says so. For
+  a VM that is the price for 730 hours, for a Function app the price of its measured load.
+- The cost on Azure Functions is what is left after the free monthly amounts, 250,000 executions and
+  100,000 GB-seconds. All apps of a subscription share these.
+- When a cost is a range, the total saving in the report counts the expensive case.
+- Only **compute** is priced. Disks, IP addresses, storage, monitoring, reservations and savings plans
+  are not. A VM that is turned off still pays for its disks and IP addresses until they are deleted.
 - Prices are read live from `prices.azure.com`.
+
+## What a move needs from the code
+
+A move to Azure Functions works for one kind of app: a web app in Python that uses the library
+FastAPI, with a `requirements.txt` in its folder or in one above it. The scan reads the code as text.
+**The code is never run or imported.**
+
+The scan rules a move out if it finds, for example:
+
+- background threads, timers, extra processes or a scheduler such as APScheduler,
+- WebSockets, or code that runs when the app starts or stops,
+- SQLite, or files written to the disk,
+- a database address on the same machine that no setting can change,
+- data that the app keeps in memory and that a request changes,
+- an existing `function_app.py` or `host.json`,
+- an import that leads nowhere, or a line in `requirements.txt` that it cannot carry over, such as
+  `-r other.txt` or a web address.
+
+Other findings are only warnings in the report, for example `BackgroundTasks`, large packages such as
+`torch`, or a setting whose name is worked out while the app runs.
+
+If the model then chooses the move, it reads the app's code itself and looks for what the scan cannot
+see, such as a request that takes over 230 seconds. Each problem it names must point to a real line.
+If it finds one, or if the code could not be checked, the move is ruled out and the model decides
+again. Before the files are written, the scan runs once more. If the code changed in the meantime, the
+result is "needs a person".
 
 ## What leaves your computer
 
-With `--llm nvidia` or `--llm groq`, this is sent to that company's service:
+With `--llm nvidia` or `--llm groq`, this is sent to that company's service.
 
-- the resource's name, type, region, size, operating system, tags and notes,
-- its load figures, the days of data, whether people use it, and the calculated costs and
-  savings (which come from your bill, if there is one),
-- for a resize with a `repoPath`, the file search sends: the change ("resize A to B"), the
-  resource's name and type, paths of files in the repository, the **search words** that
-  matched each file with the line number, and **the code the locator's model reads**. The
-  search words are the resource name, the **resource group name** and tag values, so the
-  resource group name can be sent. Matched lines of code are sent only when the model
-  searches the code itself. One exception: when the name is found only through a name
-  template (such as `"${var.prefix}-vm"`), up to 100 characters of that evidence, with the
-  template in it, are sent before the model reads anything.
+**For each decision:**
 
-The Azure resource ID and the subscription ID are not put into the requests. But an ID
-written inside your own files can be sent with the code. **For customer code, use a local
-model (`--llm ollama`).** That path has not been tested.
+- The resource's name, type, region, tags and notes, the days of data and whether people use it. For a
+  VM also its size and operating system, for a Function app its plan and memory size.
+- Its load figures, and the options with their costs and savings. These come from your bill, if there
+  is one.
+- If the input has the code: what the scan found that matters for a move, at most five problems and
+  five warnings. Each is a fixed sentence with the file's path and the line number. It can contain the
+  name of a variable, a library or a setting, but no line of your code. For a Function app these are
+  the triggers that a VM does not have.
+- After a move was ruled out: also the problems that the model itself found in the code.
 
-Also: the price service gets region, size and currency. `results.json` stays on your
-computer and contains the full Azure resource IDs.
+**Before a move to Azure Functions, the code check sends the app's code:** the whole text of the
+Python file with the app and of every file in the repository that it imports, directly or through
+another file, up to 120,000 characters. Azure subscription IDs, and logins inside web addresses (`https://user:password@host`), are
+replaced by `<hidden>` first. **Any other password written directly in the code is sent.**
+
+**For another size, turning off or a move to a VM, with a `repoPath`, the file search sends:**
+
+- the change ("resize A to B", "turn off" or "move from Azure Functions to a VM") and the resource's
+  name, type and category,
+- paths of files in the repository, with the **search words** that matched and the line numbers. The
+  search words are the resource name, the **resource group name** and tag values,
+- **the code that the locator's model reads**, and matched lines when it searches the code itself.
+  Nothing is replaced here, so a password in such a file is sent, and so is a subscription ID.
+
+One exception: when the name is found only through a name template (such as `"${var.prefix}-vm"`), up
+to 100 characters of that evidence, with the template in it, are sent before the model reads anything.
+
+**What is never read:** files with the names `.env*`, `*.pem`, `*.key`, `*.pfx`, `*secret*`,
+`local.settings.json` or `appsettings*.json`, files that are not text, files over 1 MB, and links. The program does not send the
+Azure resource ID or the subscription ID itself. Tags that contain the subscription ID are left out.
+
+**For customer code, use a local model (`--llm ollama`).** That path has not been tested.
+
+To other services: Microsoft's price service gets region, VM size and currency. The guidance pages come
+from Microsoft Learn and the search models from Hugging Face. The document search itself runs on your
+computer. If you turn on `LOCATOR_RAG=1` together with `LOCATOR_RAG_EMBEDDER=cohere`, the file search
+also sends code to Cohere.
+
+On your computer: `results.json` contains the full Azure resource IDs. A move's folder and its ZIP can
+contain a copy of the app's `requirements.txt`, together with the names of its files and settings. Read
+them before you pass them on.
 
 ## Known limits
+
+About the advice:
 
 - **A quote is checked for being real, not for being the right one.** A real sentence can
   be about another kind of VM. A quote can even start after a "Don't". **A person must
@@ -192,17 +448,38 @@ computer and contains the full Azure resource IDs.
   reasons.**
 - **Disks are not checked.** Another size can allow fewer data disks and less disk speed.
   Check both before you resize.
-- **One run at a time**: two runs would open the same document index.
-- `LOCATOR_MAX_PROMPT_TOKENS` makes only the file search smaller, not the decision.
-- Groq's free tier allows 7,000 input tokens per minute on the default model. One
-  decision request on these examples was about 3,400 to 4,100 input tokens, as counted by
-  NVIDIA's model. So expect waiting or refused calls.
-- A local model needs a context window that holds that whole request.
 - Only the 16 VM sizes in
   [`src/optimizer/data/vm_sizes.json`](src/optimizer/data/vm_sizes.json) can be reviewed
   (D, Das, E and F series). Others are reported as "needs a person".
+- For Function apps only the Flex Consumption plan is supported, and only its on-demand use is counted.
+  Instances that are always kept ready are not priced.
+
+About moves:
+
+- **Only the app in the repository is checked.** Whatever else runs on the VM is not known.
+- **The new app has not been run.** The scan and the model can miss a problem. Whether the app fits into
+  the chosen memory must be tested.
+- For a move to Azure Functions, the program does not search for the infrastructure and pipeline files
+  that name the VM. The report says so.
+- For a move to a VM, no files are written.
+
+About running it:
+
+- **`repoPath` can name any folder on this computer.** That is fine for a command that you run yourself.
+  It must be limited to one place before this is offered through a web address.
+- **One run at a time**: two runs would open the same document index.
+- `LOCATOR_MAX_PROMPT_TOKENS` makes only the file search smaller, not the decision and not the code
+  check.
+- Groq's free tier allows 7,000 input tokens per minute on the default model (a token is a piece of a
+  word). One decision request on the seven measured VMs was about 3,400 to 4,100 input tokens, as counted
+  by NVIDIA's model. A request with a move is longer, and the code check sends the whole app. So expect
+  waiting or refused calls.
+- A local model needs a context window (the most text it can read at once) that holds the whole request.
 
 ## The measurement
+
+**This section covers only the seven VM examples, from before turning off, moves and Function apps
+were added.** The measurement of all fourteen examples follows.
 
 Seven made-up VMs, reviewed three times on 2026-12-23 with `nvidia` and
 `nvidia/nemotron-3-ultra-550b-a55b`. **This is a small test.** It shows that the workflow
