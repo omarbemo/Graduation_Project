@@ -6,11 +6,14 @@ and that each problem points to a real line.
 import json
 import logging
 import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
+from optimizer.code_secrets import Unreadable, hide_secrets
 from optimizer.decision import (MOST_PROBLEMS, correction, numbers, read_reply,
                                 without_subscription)
 from optimizer.models import AppScan, CodeCheck, Finding, ReviewItem
@@ -28,6 +31,10 @@ LOGIN = re.compile(r"://(?:[^\s/]+|[^\s/@:]*:(?!\d+/)\S{0,200})@")
 
 SHAPE = '{"final": {"blockers": [{"path": "...", "quote": "...", "why": "..."}]}}'
 FINAL = re.compile(r'\{\s*"final"\s*:')        # how an answer begins
+# What may stand around an empty list: the model's thoughts in front, some servers cut their
+# first tag, and a code fence.
+THOUGHTS = re.compile(r"\s*(?:<think(?:ing)?>)?(?:(?!<think).)*?</think(?:ing)?>", re.DOTALL)
+FENCE = re.compile(r"\s*```\w*(.*)```\s*", re.DOTALL)
 TASK = f"""You check whether a web app can move from a virtual machine to Azure Functions.
 Another program has already searched its code for the common problems. You read the code
 and look for what such a program misses.
@@ -64,7 +71,7 @@ Rules:
 - "why" says in one sentence of at most two hundred characters what the code does and why
   that fails after the move, for a reader who may not program. Use only figures that stand
   in that file, and do not calculate new ones. Never repeat a password, a key or another
-  private value. `<hidden>` stands for one that was taken out.
+  private value. `<hidden>` and `[hidden]` stand for one that was taken out.
 - When there are no blockers, give an empty list.
 
 Reply with exactly one JSON object and nothing else, in this shape:
@@ -74,12 +81,18 @@ Reply with exactly one JSON object and nothing else, in this shape:
 NOT_CHECKED = "the code could not be checked: {}"
 CHANGED = "it changed during the review"
 TOO_LONG = f"it has more than {MOST_CODE:,} characters"
+NOT_HIDDEN = "a file could not be searched for passwords, so the code was not sent"
 NO_ANSWER = "the model gave no answer ({})"
 UNUSABLE = "the model gave no usable answer, also after a correction"
 FAULT = "there was a fault in the check ({})"
 # For the model.
 SEVERAL = ('The reply has more than one JSON object with a "final" in it, and they are not the '
            "same. Reply with exactly one JSON object.")
+NOT_ALONE = ('An empty list of "blockers" counts only when nothing else is in the reply. Reply '
+             "with exactly one JSON object: with every blocker in it, or with an empty list.")
+
+
+Hide = Callable[[str], str]
 
 
 class _Blocker(BaseModel):
@@ -98,18 +111,21 @@ class _NotChecked(Exception):
 
 def check_code(item: ReviewItem, scan: AppScan, llm: BaseChatModel) -> CodeCheck:
     """Never raises: when the code could not be checked, `problem` says why."""
-    calls = 0
+    calls, named = 0, _Named()
     try:
-        files = _read(item, scan)
+        files, hide = _read(item, scan)
         messages = [SystemMessage(TASK), HumanMessage(_files_part(files))]
         while calls < MOST_CALLS:
             calls += 1
             reply = _ask(llm, messages)
+            named.add(_named(item, reply, files, hide))
             answer, problems = _read_answer(reply)
             if answer:
-                blockers, problems = _find(item, answer, files)
-                if not problems:
-                    return CodeCheck(clear=not blockers, blockers=blockers, calls=calls)
+                problems = _problems(item, answer, files, hide)
+                if not problems and (answer.blockers or not named.unexplained):
+                    return CodeCheck(clear=not named.blockers, blockers=named.blockers,
+                                     calls=calls)
+                problems = problems or [NOT_ALONE]
             bad_answer = [AIMessage(reply)] if reply.strip() else []
             messages = [*messages, *bad_answer, HumanMessage(correction(problems, SHAPE))]
         problem = UNUSABLE
@@ -119,7 +135,26 @@ def check_code(item: ReviewItem, scan: AppScan, llm: BaseChatModel) -> CodeCheck
         log.error("could not check the code: %s", type(error).__name__)
         log.debug("where it failed", exc_info=True)
         problem = FAULT.format(type(error).__name__)
+    if named.blockers:                       # what was found counts, whatever came after it
+        return CodeCheck(clear=False, blockers=named.blockers, calls=calls)
     return CodeCheck(clear=False, blockers=[], problem=NOT_CHECKED.format(problem), calls=calls)
+
+
+@dataclass
+class _Named:
+    """The blockers in all replies so far. None is lost because of what else a reply says."""
+    blockers: list[Finding] = field(default_factory=list)
+    unexplained: set[tuple[str, int]] = field(default_factory=set)   # without a usable reason
+
+    def add(self, found: list[tuple[Finding, str]]) -> None:
+        """`found`: those of one reply, each with what is wrong with it. For the same line
+        the words of the later reply count."""
+        usable = [blocker for blocker, problem in found if not problem]
+        lines = {(blocker.path, blocker.line) for blocker in usable}
+        self.unexplained |= {(b.path, b.line) for b, problem in found if problem}
+        self.unexplained -= lines
+        self.blockers = [b for b in self.blockers if (b.path, b.line) not in lines]
+        self.blockers += [b for n, b in enumerate(usable) if b not in usable[:n]]
 
 
 def _ask(llm: BaseChatModel, messages: list[BaseMessage]) -> str:
@@ -133,9 +168,10 @@ def _ask(llm: BaseChatModel, messages: list[BaseMessage]) -> str:
 
 # --- what the model reads ---
 
-def _read(item: ReviewItem, scan: AppScan) -> dict[str, list[str]]:
-    """The lines of each file, as they may be sent, by the path that the model sees."""
-    repo, files, size = item.repo_path.resolve(), {}, 0
+def _read(item: ReviewItem, scan: AppScan) -> tuple[dict[str, list[str]], Hide]:
+    """The lines of each file, as they may be sent, by the path that the model sees, and
+    what hides the same passwords in its answer."""
+    repo, texts, size = item.repo_path.resolve(), {}, 0
     for path in scan.files:
         try:
             data = checked(repo, path)
@@ -147,9 +183,13 @@ def _read(item: ReviewItem, scan: AppScan) -> dict[str, list[str]]:
         size += len(text)
         if size > MOST_CODE:
             raise _NotChecked(TOO_LONG)
-        files[_one_line(item, path)] = _lines(LOGIN.sub("://<hidden>@",
-                                                        without_subscription(item, text)))
-    return files
+        texts[_one_line(item, path)] = text
+    try:
+        texts, hide = hide_secrets(texts)
+    except Unreadable as error:
+        raise _NotChecked(NOT_HIDDEN) from error
+    return {path: _lines(LOGIN.sub("://<hidden>@", without_subscription(item, text)))
+            for path, text in texts.items()}, hide
 
 
 def _lines(text: str) -> list[str]:
@@ -171,12 +211,22 @@ def _one_line(item: ReviewItem, text: str) -> str:
 # --- what it answers ---
 
 def _read_answer(reply: str) -> tuple[_Answer | None, list[str]]:
-    """Nothing checks an empty answer later, so it must be the only one in the reply: a
-    model can write one while it still thinks, and name a blocker after that."""
+    """Nothing checks an empty answer later, so it must be the whole reply: a model can
+    write one while it still thinks, and name a blocker after that in any form."""
     answers = _finals(reply)
     if any(answer != answers[0] for answer in answers):
         return None, [SEVERAL]
-    return read_reply(reply, _Answer)
+    answer, problems = read_reply(reply, _Answer)
+    if answer and not answer.blockers and not _is_only_empty(reply):
+        return None, [NOT_ALONE]
+    return answer, problems
+
+
+def _is_only_empty(reply: str) -> bool:
+    thoughts = THOUGHTS.match(reply)
+    answer = reply[thoughts.end():] if thoughts else reply
+    fenced = FENCE.fullmatch(answer)
+    return "".join((fenced[1] if fenced else answer).split()) == '{"final":{"blockers":[]}}'
 
 
 def _finals(reply: str) -> list:
@@ -196,27 +246,60 @@ def _finals(reply: str) -> list:
     return found
 
 
-def _find(item: ReviewItem, answer: _Answer,
-          files: dict[str, list[str]]) -> tuple[list[Finding], list[str]]:
-    """The blockers with their lines, and what is wrong with the answer."""
-    found, problems = [], []
-    for number, blocker in enumerate(answer.blockers, 1):
-        path, why = blocker.path.strip(), _sentence(item, blocker.why)
-        lines = files.get(path, [])
-        line = _line_of(blocker.quote, lines)
-        if path not in files:
-            problems.append(f'Blocker {number}: the path is not one of those after "File:".')
-        elif line is None:
-            problems.append(f"Blocker {number}: the quote is not in that file. Copy one whole "
-                            "line word for word.")
-        elif not why:
-            problems.append(f'Blocker {number}: "why" is empty.')
-        elif not _is_given(why, line, lines):
-            problems.append(f'Blocker {number}: "why" has a figure that does not stand in that '
-                            "file. Use only figures from it.")
-        else:
-            found.append(Finding(path=path, line=line, what=why))
-    return found, problems[:MOST_PROBLEMS]
+def _problems(item: ReviewItem, answer: _Answer, files: dict[str, list[str]],
+              hide: Hide) -> list[str]:
+    """What is wrong with the blockers of an answer."""
+    located = [_locate(item, blocker, files, hide) for blocker in answer.blockers]
+    return [f"Blocker {number}: {problem}" for number, (_, problem) in enumerate(located, 1)
+            if problem][:MOST_PROBLEMS]
+
+
+def _named(item: ReviewItem, reply: str, files: dict[str, list[str]],
+           hide: Hide) -> list[tuple[Finding, str]]:
+    """Every blocker in a reply that names a real line, wherever it stands: also in an
+    answer that was cut off, without the "final" around it, or in the model's thoughts."""
+    decoder, found, place = json.JSONDecoder(), [], 0
+    while (start := reply.find("{", place)) >= 0:
+        try:
+            value, place = decoder.raw_decode(reply, start)
+        except (ValueError, RecursionError):
+            place = start + 1
+            continue
+        found += [_locate(item, blocker, files, hide) for blocker in _blockers_in(value)]
+    return [(blocker, problem) for blocker, problem in found if blocker]
+
+
+def _blockers_in(value: object) -> list[_Blocker]:
+    todo, found = [value], []
+    while todo:
+        one = todo.pop(0)
+        if isinstance(one, dict):
+            try:
+                found.append(_Blocker.model_validate(one))
+            except ValidationError:
+                todo.extend(one.values())
+        elif isinstance(one, list):
+            todo.extend(one)
+    return found
+
+
+def _locate(item: ReviewItem, blocker: _Blocker, files: dict[str, list[str]],
+            hide: Hide) -> tuple[Finding | None, str]:
+    """The blocker with its line, and what is wrong with it. When only its reason cannot be
+    used, it has both."""
+    path, why = blocker.path.strip(), _sentence(item, hide(blocker.why))
+    if path not in files:
+        return None, 'the path is not one of those after "File:".'
+    line = _line_of(blocker.quote, files[path])
+    if line is None:
+        return None, "the quote is not in that file. Copy one whole line word for word."
+    found = Finding(path=path, line=line, what=why)
+    if not why:
+        return found, '"why" is empty.'
+    if not _is_given(why, line, files[path]):
+        return found, ('"why" has a figure that does not stand in that file. Use only figures '
+                       "from it.")
+    return found, ""
 
 
 def _is_given(why: str, line: int, lines: list[str]) -> bool:

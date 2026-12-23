@@ -6,6 +6,7 @@ import pytest
 
 from builders import FAILS, VM_ID, Scripted, vm
 from code_samples import APP, repo      # noqa: F401 (`repo` is a fixture)
+from optimizer import code_check
 from optimizer.code_check import MOST_CODE, check_code
 from optimizer.code_scan import scan_app
 from optimizer.decision import names_subscription
@@ -106,6 +107,36 @@ def test_a_password_in_an_address_is_not_sent(repo, url, shown):
     assert [(f.path, f.line) for f in result.blockers] == [("main.py", 3)]
 
 
+def test_a_password_under_a_telling_name_is_not_sent(repo):
+    code = ("import os, other\nDB_PASSWORD = 'hunter2secret'\n"
+            "KEY = os.getenv('X_SECRET', 'pa55')\nurl = 'redis://:pa55@cache/0'\n")
+    result, llm = check(repo, blocked('DB_PASSWORD = "[hidden]"'), code=code,
+                        other="login('admin', 'hunter2secret')     # not hunter2secret2\n")
+    assert "hunter2" not in sent(llm) and "pa55" not in sent(llm)
+    assert "5: KEY = os.getenv('X_SECRET', \"[hidden]\")\n" in sent(llm)
+    assert "`[hidden]`" in llm.seen[0][0].content
+    assert [(f.path, f.line) for f in result.blockers] == [("main.py", 4)]
+
+
+def test_a_password_is_never_repeated_in_a_reason(repo):
+    """The model can know one from another place, such as a tutorial."""
+    code = "PASSWORD = 'hunter2secret'\n" + SLOW
+    result, _ = check(repo, blocked(why="it waits with hunter2secret for ever"), code=code)
+    assert [f.what for f in result.blockers] == ["it waits with [hidden] for ever"]
+    long = "x" * 190 + " hunter2secret"               # hidden before it is cut
+    assert "hunter" not in check(repo, blocked(why=long), code=code)[0].blockers[0].what
+
+
+def test_code_whose_passwords_cannot_be_found_is_not_sent(repo, monkeypatch):
+    def fail(files):
+        raise code_check.Unreadable
+
+    monkeypatch.setattr(code_check, "hide_secrets", fail)
+    result, llm = check(repo, CLEAR)
+    assert (result.clear, result.calls, llm.seen) == (False, 0, [])
+    assert result.problem.startswith(NOT_CHECKED) and "passwords" in result.problem
+
+
 def test_the_quote_must_be_in_the_text_that_was_sent(repo):
     code = 'url = "postgresql://admin:pa55word@db/shop"\n'
     result, _ = check(repo, blocked(code.strip()), code=code)
@@ -167,29 +198,93 @@ def test_an_invented_quote_is_refused_once_and_then_the_check_fails(repo):
 
 
 THOUGHT = f"<think>If there is nothing I reply {CLEAR}. But slow() sleeps 300 s.</think>\n"
+BARE = json.dumps(json.loads(blocked())["final"])            # without the "final" around it
 
 
-@pytest.mark.parametrize("reply", [
-    THOUGHT + blocked(),
-    blocked() + f"\nWithout it the answer would be {CLEAR}",
-    CLEAR + blocked(why="it waits").replace("}]}}", ""),          # cut off, so not readable
-    CLEAR + '{"final": {"blockers": [{"quote": "print("x")"}]}}',
-    blocked() + blocked("import time"),
+@pytest.mark.parametrize("reply, read", [
+    (THOUGHT + blocked(), [7]),
+    (blocked() + f"\nWithout it the answer would be {CLEAR}", [7]),
+    (CLEAR + blocked(why="it waits").replace("}]}}", ""), []),    # cut off, so not readable
+    (CLEAR + '{"final": {"blockers": [{"quote": "print("x")"}]}}', []),
+    (blocked() + blocked("import time"), [7, 3]),
 ], ids=["empty first", "empty last", "cut off", "damaged", "two different"])
-def test_two_answers_that_differ_are_sent_back(repo, reply):
+def test_two_answers_that_differ_are_sent_back(repo, reply, read):
     result, llm = check(repo, reply, blocked())
-    assert not result.clear and [f.line for f in result.blockers] == [7]
+    assert not result.clear and {f.line for f in result.blockers} == {7, *read}
     assert result.calls == len(llm.seen) == 2
     assert "exactly one JSON object" in llm.seen[1][-1].content.partition("Fix this")[0]
     result, _ = check(repo, reply, reply)
+    assert not result.clear and [f.line for f in result.blockers] == read
+    assert bool(result.problem) == (not read)
+
+
+@pytest.mark.parametrize("reply", [
+    CLEAR, f"  {CLEAR}\n", f"```json\n{CLEAR}\n```", f"```\n{CLEAR}```",
+    '{"final":{"blockers":[]}}',
+    '{\n  "final": {\n    "blockers": []\n  }\n}', f"<think>Nothing here.</think>\n{CLEAR}",
+    f"<thinking>\nNothing.\n</thinking>\n\n```json\n{CLEAR}\n```",
+    f"Nothing is wrong.</think>{CLEAR}"])               # some servers cut the first tag
+def test_an_empty_list_that_is_the_whole_reply_is_clear(repo, reply):
+    result, llm = check(repo, reply)
+    assert result.clear and result.problem == "" and len(llm.seen) == 1
+
+
+@pytest.mark.parametrize("more", [
+    f"{CLEAR}\nWait, I missed one:\n" + blocked().replace('"', "'"),
+    f"{CLEAR}\nHowever slow() keeps a request waiting, so this app must not be moved.",
+    f"The app looks fine.\n{CLEAR}", f"{CLEAR} {CLEAR}", f"```json\n{CLEAR}\n```\nDone.",
+    f"<think>Is it?</think>Yes: {CLEAR}", f"<think>slow() waits. {CLEAR}",
+    '{"final": {"blockers": []}, "note": "slow() waits"}',
+    '{"final": {"blockers": [], "note": "slow() waits"}}',
+    '{"final": {"blockers": [{}]}, "final": {"blockers": []}}'])
+def test_an_empty_list_with_something_else_is_sent_back(repo, more):
+    result, llm = check(repo, more, more)
+    assert not result.clear and result.blockers == [] and result.calls == 2
+    assert result.problem.startswith(NOT_CHECKED)
+    result, llm = check(repo, more, CLEAR)
+    assert result.clear and result.calls == 2
+    assert "exactly one JSON object" in llm.seen[1][-1].content.partition("Fix this")[0]
+
+
+@pytest.mark.parametrize("first", [
+    f"{CLEAR}\nCorrection:\n{BARE}", f"<think>Maybe {blocked()}</think>{CLEAR}",
+    blocked("time.sleep(300)", "main.py", "a request waits five minutes",
+            {"path": "main.py", "quote": "made up here", "why": "x"}),
+    blocked()[:-3] + ', {"path": "main.py", "quote": "import ti'],
+    ids=["without final", "in its thoughts", "beside an invented one", "before the cut"])
+@pytest.mark.parametrize("second", [CLEAR, FAILS, "no answer"])
+def test_a_blocker_that_could_be_read_is_never_lost(repo, first, second):
+    result, llm = check(repo, first, second)
+    assert not result.clear and result.problem == "" and len(llm.seen) == 2
+    assert result.blockers == [
+        Finding(path="main.py", line=7, what="a request waits five minutes")]
+
+
+def test_the_later_words_for_the_same_line_count(repo):
+    first = blocked("time.sleep(300)", "main.py", "it waits", {"path": "x", "quote": "", "why": ""})
+    result, _ = check(repo, first, blocked(why="a request waits 300 seconds"))
+    assert [f.what for f in result.blockers] == ["a request waits 300 seconds"]
+
+
+def test_two_blockers_on_one_line_both_count(repo):
+    result, _ = check(repo, blocked("time.sleep(300)", "main.py", "it waits",
+                                    {"path": "main.py", "quote": "time.sleep(300)", "why": "slow"}))
+    assert [f.what for f in result.blockers] == ["it waits", "slow"]
+
+
+def test_a_blocker_without_a_usable_reason_is_not_taken_back(repo):
+    """The line is real, so the empty list after it proves nothing."""
+    refused = blocked(why="a request waits 900 seconds")
+    result, _ = check(repo, refused, CLEAR)
     assert not result.clear and result.problem.startswith(NOT_CHECKED)
+    bare = json.dumps(json.loads(refused)["final"])
+    result, llm = check(repo, f"<think>{bare}</think>{CLEAR}", CLEAR)
+    assert not result.clear and "counts only when" in llm.seen[1][-1].content
 
 
 def test_the_same_answer_twice_is_one_answer(repo):
     result, llm = check(repo, f"{blocked()}\nSo:\n```json\n{blocked()}\n```")
     assert [f.line for f in result.blockers] == [7] and len(llm.seen) == 1
-    result, llm = check(repo, f"{CLEAR} {CLEAR}")
-    assert result.clear and len(llm.seen) == 1
 
 
 def test_an_answer_quoted_in_a_reason_is_no_second_answer(repo):
