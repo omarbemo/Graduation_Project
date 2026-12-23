@@ -138,9 +138,28 @@ limits and all commands are also in [`optimizer/README.md`](optimizer/README.md)
 
 ## Measured results
 
-We reviewed seven made-up VMs three times, before turning off, moves and Function apps were added.
-The decision matched the expected one for 7 of 7 VMs in each run. This is a small test, and it says
-nothing about the newer parts; see [the measurement](optimizer/README.md#the-measurement).
+On 2026-12-23 two free test models reviewed the fourteen made-up examples, and then eight new examples
+that no model had seen before the instructions were final. Each model reviewed each example once.
+
+| | The 14 examples | The 8 new ones |
+|---|---|---|
+| `nemotron-3.5-super-vl` (OpenRouter) | 13 of 14 | 8 of 8 |
+| `gpt-oss-20b` (Groq), a small model | 12 of 14 | 6 of 8 |
+| A simple rule without a model: the cheapest option that fits (two ways to count the saving) | 11 or 12 of 14 | 3 or 4 of 8 |
+
+- **What the model adds is reading.** Four of the new examples have a tag that changes the answer, and the
+  simple rule cannot read. Among the fourteen, it would shrink the server that stands by for a
+  disaster and turn off the server that goes live next month. Both models kept these two running.
+- **The documents matter in such cases.** We took away the passages that name these exceptions. Then a
+  third model (`gpt-oss-120b`) shrank the first server and turned off the second one, three times out of three.
+- **The small model did not act on two tags in the new examples** ("load test on this size until end of March"
+  and "the disk speed of this size, not its CPU") and proposed a smaller size. So compare each proposal with the resource's tags, which the report shows.
+- **A model can also miss what the rule finds.** Each model missed one move that saves money and that the simple
+  rule chose.
+
+This is a small test with made-up data. We changed some instructions after we had seen misses on the 14
+examples, so their count is a little too friendly. It does not show how often the advice is right for real
+resources. All decisions, misses and quotes are in [the measurement](optimizer/README.md#the-measurement).
 
 ## Tests
 

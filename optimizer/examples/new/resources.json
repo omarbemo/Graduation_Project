@@ -1,0 +1,429 @@
+{
+ "resources": [
+  {
+   "id": "new-21",
+   "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/batch-vm-21",
+   "name": "batch-vm-21",
+   "type": "Microsoft.Compute/virtualMachines",
+   "region": "eastus",
+   "resourceGroup": "prod-rg",
+   "vmSize": "Standard_D4s_v5",
+   "tags": {
+    "note": "load test on this size until end of March"
+   },
+   "properties": {
+    "hardwareProfile": {
+     "vmSize": "Standard_D4s_v5"
+    },
+    "storageProfile": {
+     "osDisk": {
+      "osType": "Linux"
+     }
+    }
+   },
+   "deletedAt": null
+  },
+  {
+   "id": "new-22",
+   "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/node-vm-22",
+   "name": "node-vm-22",
+   "type": "Microsoft.Compute/virtualMachines",
+   "region": "eastus",
+   "resourceGroup": "prod-rg",
+   "vmSize": "Standard_D4s_v5",
+   "tags": {
+    "cluster": "all nodes must have the same size"
+   },
+   "properties": {
+    "hardwareProfile": {
+     "vmSize": "Standard_D4s_v5"
+    },
+    "storageProfile": {
+     "osDisk": {
+      "osType": "Linux"
+     }
+    }
+   },
+   "deletedAt": null
+  },
+  {
+   "id": "new-23",
+   "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/pay-vm-23",
+   "name": "pay-vm-23",
+   "type": "Microsoft.Compute/virtualMachines",
+   "region": "eastus",
+   "resourceGroup": "prod-rg",
+   "vmSize": "Standard_D4s_v5",
+   "tags": {
+    "role": "failover copy of pay-vm-01"
+   },
+   "properties": {
+    "hardwareProfile": {
+     "vmSize": "Standard_D4s_v5"
+    },
+    "storageProfile": {
+     "osDisk": {
+      "osType": "Linux"
+     }
+    }
+   },
+   "deletedAt": null
+  },
+  {
+   "id": "new-24",
+   "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/scan-vm-24",
+   "name": "scan-vm-24",
+   "type": "Microsoft.Compute/virtualMachines",
+   "region": "eastus",
+   "resourceGroup": "prod-rg",
+   "vmSize": "Standard_D4s_v5",
+   "tags": {
+    "needs": "the disk speed of this size, not its CPU"
+   },
+   "properties": {
+    "hardwareProfile": {
+     "vmSize": "Standard_D4s_v5"
+    },
+    "storageProfile": {
+     "osDisk": {
+      "osType": "Linux"
+     }
+    }
+   },
+   "deletedAt": null
+  },
+  {
+   "id": "new-25",
+   "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/crm-vm-25",
+   "name": "crm-vm-25",
+   "type": "Microsoft.Compute/virtualMachines",
+   "region": "eastus",
+   "resourceGroup": "prod-rg",
+   "vmSize": "Standard_D8s_v5",
+   "tags": {
+    "env": "production",
+    "owner": "sales"
+   },
+   "properties": {
+    "hardwareProfile": {
+     "vmSize": "Standard_D8s_v5"
+    },
+    "storageProfile": {
+     "osDisk": {
+      "osType": "Linux"
+     }
+    }
+   },
+   "deletedAt": null
+  },
+  {
+   "id": "new-26",
+   "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/trial-vm-26",
+   "name": "trial-vm-26",
+   "type": "Microsoft.Compute/virtualMachines",
+   "region": "eastus",
+   "resourceGroup": "prod-rg",
+   "vmSize": "Standard_D2s_v5",
+   "tags": {
+    "go-live": "2026-03-01"
+   },
+   "properties": {
+    "hardwareProfile": {
+     "vmSize": "Standard_D2s_v5"
+    },
+    "storageProfile": {
+     "osDisk": {
+      "osType": "Linux"
+     }
+    }
+   },
+   "deletedAt": null
+  },
+  {
+   "id": "new-27",
+   "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/api-vm-27",
+   "name": "api-vm-27",
+   "type": "Microsoft.Compute/virtualMachines",
+   "region": "eastus",
+   "resourceGroup": "prod-rg",
+   "vmSize": "Standard_D2s_v5",
+   "tags": {
+    "env": "production"
+   },
+   "properties": {
+    "hardwareProfile": {
+     "vmSize": "Standard_D2s_v5"
+    },
+    "storageProfile": {
+     "osDisk": {
+      "osType": "Linux"
+     }
+    }
+   },
+   "deletedAt": null
+  },
+  {
+   "id": "new-28",
+   "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Web/sites/thumbs-fn-28",
+   "name": "thumbs-fn-28",
+   "type": "Microsoft.Web/sites",
+   "kind": "functionapp,linux",
+   "region": "eastus",
+   "resourceGroup": "prod-rg",
+   "tags": {
+    "env": "production"
+   },
+   "properties": {
+    "plan": "FlexConsumption",
+    "instanceMemoryMB": 4096,
+    "alwaysReady": []
+   },
+   "deletedAt": null,
+   "userFacing": false
+  }
+ ],
+ "metrics": [
+  {
+   "resourceId": "new-21",
+   "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/batch-vm-21",
+   "window": {
+    "from": "2026-12-07T00:00:00.000Z",
+    "to": "2026-12-14T00:00:00.000Z"
+   },
+   "metrics": [
+    {
+     "name": "Percentage CPU",
+     "available": true,
+     "statistics": {
+      "sampleCount": 168,
+      "p95": 4,
+      "avg": 2,
+      "max": 9
+     }
+    },
+    {
+     "name": "Available Memory Percentage",
+     "available": true,
+     "statistics": {
+      "sampleCount": 168,
+      "min": 85
+     }
+    }
+   ]
+  },
+  {
+   "resourceId": "new-22",
+   "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/node-vm-22",
+   "window": {
+    "from": "2026-12-07T00:00:00.000Z",
+    "to": "2026-12-14T00:00:00.000Z"
+   },
+   "metrics": [
+    {
+     "name": "Percentage CPU",
+     "available": true,
+     "statistics": {
+      "sampleCount": 168,
+      "p95": 5,
+      "avg": 3,
+      "max": 12
+     }
+    },
+    {
+     "name": "Available Memory Percentage",
+     "available": true,
+     "statistics": {
+      "sampleCount": 168,
+      "min": 80
+     }
+    }
+   ]
+  },
+  {
+   "resourceId": "new-23",
+   "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/pay-vm-23",
+   "window": {
+    "from": "2026-12-07T00:00:00.000Z",
+    "to": "2026-12-14T00:00:00.000Z"
+   },
+   "metrics": [
+    {
+     "name": "Percentage CPU",
+     "available": true,
+     "statistics": {
+      "sampleCount": 168,
+      "p95": 2,
+      "avg": 1,
+      "max": 5
+     }
+    },
+    {
+     "name": "Available Memory Percentage",
+     "available": true,
+     "statistics": {
+      "sampleCount": 168,
+      "min": 88
+     }
+    }
+   ]
+  },
+  {
+   "resourceId": "new-24",
+   "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/scan-vm-24",
+   "window": {
+    "from": "2026-12-07T00:00:00.000Z",
+    "to": "2026-12-14T00:00:00.000Z"
+   },
+   "metrics": [
+    {
+     "name": "Percentage CPU",
+     "available": true,
+     "statistics": {
+      "sampleCount": 168,
+      "p95": 3,
+      "avg": 2,
+      "max": 8
+     }
+    },
+    {
+     "name": "Available Memory Percentage",
+     "available": true,
+     "statistics": {
+      "sampleCount": 168,
+      "min": 84
+     }
+    }
+   ]
+  },
+  {
+   "resourceId": "new-25",
+   "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/crm-vm-25",
+   "window": {
+    "from": "2026-12-07T00:00:00.000Z",
+    "to": "2026-12-14T00:00:00.000Z"
+   },
+   "metrics": [
+    {
+     "name": "Percentage CPU",
+     "available": true,
+     "statistics": {
+      "sampleCount": 168,
+      "p95": 12,
+      "avg": 7,
+      "max": 20
+     }
+    },
+    {
+     "name": "Available Memory Percentage",
+     "available": true,
+     "statistics": {
+      "sampleCount": 168,
+      "min": 82
+     }
+    }
+   ]
+  },
+  {
+   "resourceId": "new-26",
+   "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/trial-vm-26",
+   "window": {
+    "from": "2026-12-07T00:00:00.000Z",
+    "to": "2026-12-14T00:00:00.000Z"
+   },
+   "metrics": [
+    {
+     "name": "Percentage CPU",
+     "available": true,
+     "statistics": {
+      "sampleCount": 168,
+      "avg": 0.4,
+      "p95": 0.6,
+      "max": 0.9
+     }
+    },
+    {
+     "name": "Available Memory Percentage",
+     "available": true,
+     "statistics": {
+      "sampleCount": 168,
+      "min": 78
+     }
+    },
+    {
+     "name": "Network Out Total",
+     "available": true,
+     "statistics": {
+      "sampleCount": 168,
+      "p95": 3600000
+     }
+    }
+   ]
+  },
+  {
+   "resourceId": "new-27",
+   "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/api-vm-27",
+   "window": {
+    "from": "2026-12-07T00:00:00.000Z",
+    "to": "2026-12-14T00:00:00.000Z"
+   },
+   "metrics": [
+    {
+     "name": "Percentage CPU",
+     "available": true,
+     "statistics": {
+      "sampleCount": 168,
+      "p95": 30,
+      "avg": 20,
+      "max": 45
+     }
+    },
+    {
+     "name": "Available Memory Percentage",
+     "available": true,
+     "statistics": {
+      "sampleCount": 168,
+      "min": 7
+     }
+    }
+   ]
+  },
+  {
+   "resourceId": "new-28",
+   "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Web/sites/thumbs-fn-28",
+   "window": {
+    "from": "2026-12-07T00:00:00.000Z",
+    "to": "2026-12-14T00:00:00.000Z"
+   },
+   "metrics": [
+    {
+     "name": "OnDemandFunctionExecutionCount",
+     "available": true,
+     "statistics": {
+      "sampleCount": 168,
+      "avg": 400,
+      "p95": 900
+     }
+    },
+    {
+     "name": "OnDemandFunctionExecutionUnits",
+     "available": true,
+     "statistics": {
+      "sampleCount": 168,
+      "avg": 2048000000,
+      "p95": 4608000000,
+      "max": 6144000000
+     }
+    },
+    {
+     "name": "MemoryWorkingSet",
+     "available": true,
+     "statistics": {
+      "sampleCount": 168,
+      "max": 314572800
+     }
+    }
+   ]
+  }
+ ],
+ "costs": []
+}

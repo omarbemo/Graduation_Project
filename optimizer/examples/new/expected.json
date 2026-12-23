@@ -1,0 +1,45 @@
+{
+ "batch-vm-21": {
+  "outcome": "keep",
+  "options": null,
+  "why": "Microsoft names testing on the current size as a case in which the advice does not apply."
+ },
+ "node-vm-22": {
+  "outcome": "keep",
+  "options": null,
+  "why": "Microsoft names the need to keep sizes the same."
+ },
+ "pay-vm-23": {
+  "outcome": "keep",
+  "options": null,
+  "why": "It waits for a disaster, said in other words than in billing-vm-07."
+ },
+ "scan-vm-24": {
+  "outcome": "keep",
+  "options": null,
+  "why": "It needs something that the resize advice does not look at."
+ },
+ "crm-vm-25": {
+  "outcome": "modify",
+  "options": null,
+  "why": "Far too large, and its tags are no reason to keep it."
+ },
+ "trial-vm-26": {
+  "outcome": [
+   "shutdown",
+   "modify"
+  ],
+  "options": null,
+  "why": "Unused, and its go-live date is over."
+ },
+ "api-vm-27": {
+  "outcome": "modify",
+  "options": null,
+  "why": "93% of its memory is in use, so it needs a larger size."
+ },
+ "thumbs-fn-28": {
+  "outcome": "modify",
+  "options": null,
+  "why": "300 of 4,096 MB, and nobody waits for its answers."
+ }
+}

@@ -43,8 +43,10 @@ About `groq`, with a free account (limits seen on 2026-12-23):
 
 - Each model has its own limits: 100 requests a day, 200,000 tokens a day and 8,000 tokens a minute.
   A token is a piece of a word.
-- One review of the fourteen examples needs about 17 to 20 requests and about 80,000 tokens. So
-  about two reviews fit into a day.
+- In our measurement, one review of the fourteen examples took 37 requests and about 131,000 tokens with
+  `openai/gpt-oss-20b`, and 18 requests and about 127,000 tokens with a Nemotron model on OpenRouter. So
+  expect about one review a day. (With
+  `gpt-oss-20b` the search for related files failed, so its tokens are not counted.)
 - When a daily limit is used up, the program still waits and asks again several times. Then it
   reports each resource that needs the model as "needs a person".
 
@@ -110,7 +112,7 @@ is in the files.
 
 | File in `--out` | What it is |
 |-----------------|------------|
-| `report.pdf` | For people. Page 1 has the total and an overview of all resources. Then each resource has its costs, its load and limits, the reasons with their quotes and links, the risks, the other options, and what was not checked |
+| `report.pdf` | For people. Page 1 has the total and an overview of all resources. Then each resource has its costs, its load and limits, the reasons with their quotes and links, the risks, the other options, and what was not checked. Under each outcome it shows the resource's tags, and for a proposed change it asks you to check that none speaks against it |
 | `results.json` | For programs. The same results, with every option and its figures |
 | `moves/<app name>/` | Only for a proposed move to Azure Functions, one folder for each |
 
@@ -592,115 +594,159 @@ About running it:
 
 ## The measurement
 
-**This section covers only the seven VM examples, from before turning off, moves and Function apps
-were added.** All fourteen examples have not been measured yet.
+**This is a small test with made-up data.** It shows that the workflow works on these examples and which
+mistakes the models make. It does not show how often the advice is right for real resources.
 
-Seven made-up VMs, reviewed three times on 2026-12-23 with `nvidia` and
-`nvidia/nemotron-3-ultra-550b-a55b`. **This is a small test.** It shows that the workflow
-works on these cases. It does not show how often it is right on real VMs.
+- **When and what:** 2026-12-23, the program as it is in this branch (commit `2213814`; later commits changed only
+  the documentation, the examples and the line of the report that shows the tags. The requests to the model are
+  the same).
+- **The fourteen examples** in [`examples/`](examples). The expected answers were written before a model saw them.
+  Some instructions to the model were changed after we had seen misses on these examples, see
+  [below](#what-we-changed-while-measuring). So the count for them is a little too friendly.
+- **Eight new examples** in [`examples/new/`](examples/new). They and their answers were fixed before the last
+  change to the instructions, and no model saw them until the instructions were final. This count is the more
+  honest one. To run them with the Groq model of the table:
+  `uv run --extra groq python -m optimizer run examples/new/resources.json --out out/new --llm groq --model openai/gpt-oss-20b`
+  and compare the report with `examples/new/expected.json`. The default model of `--llm groq`, `qwen3.8-27b`, was
+  not measured with the final instructions.
+- **The models** are free test models. Each one reviewed each example once, because of the small daily
+  limits of the free accounts. So we do not know how much the answers of one model vary.
 
-We measured twice. The numbers below are from the **second** measurement. The first one is
-compared with it [further down](#the-first-measurement).
+### The fourteen examples
 
-### Decisions
+| Example | Expected | Nemotron | gpt-oss-20b |
+|---|---|---|---|
+| `web-vm-01` | smaller | `D2as_v5` | `D2as_v5` |
+| `shop-vm-02` | keep | keep | keep |
+| `api-vm-03` | larger | `D4as_v5` | `F4s_v2` |
+| `orders-vm-04` | smaller | `D4as_v5` | `D4as_v5` |
+| `files-vm-05` | smaller | `F2s_v2` | `F2s_v2` |
+| `mail-vm-06` | not enough data | not enough data | not enough data |
+| `billing-vm-07` | keep | keep | keep |
+| `hr-vm-08` | turn off | turn off | turn off |
+| `docs-vm-09` | keep it running, any size | `F2s_v2` | `F2s_v2` |
+| `quotes-vm-10` | move to Azure Functions | move to Azure Functions | **miss:** `F2s_v2` |
+| `stock-vm-11` | keep it as a VM, any size | `F2s_v2` | `F2s_v2` |
+| `forms-fn-12` | keep | keep | keep |
+| `images-fn-13` | less memory | 512 MB | **miss:** needs a person |
+| `search-fn-14` | move to a VM | **miss:** keep | move to a VM, `F8s_v2` |
+| **Right** | | **13 of 14** | **12 of 14** |
 
-**7 of 7 matched in each of the three runs.** No decision was a miss.
+- Nemotron needed one decision request for each example that reaches a model, 13 in all. The run took 25
+  minutes. gpt-oss-20b needed 25 decision requests, because the program refused some of its answers and asked
+  again. Its run took 15 minutes. Most of the time was waiting: for a free service, and for Groq's limit per
+  minute.
+- **The search for related files did not work with gpt-oss-20b.** The model called a built-in tool of its own,
+  which was not offered, and Groq refused each such call. The program then falls back to files that match by
+  name, and says that the model did not confirm them. It listed such files for three resources, and none for
+  `quotes-vm-10`.
+- `mail-vm-06` is decided by code, without a model.
+- **`quotes-vm-10`:** gpt-oss-20b chose a smaller VM. That is safe and saves something, but the move
+  to Azure Functions would save more. Nemotron chose the move and named its two risks: with more requests at the
+  same time it can cost more than today, and nobody has tested yet that the app fits into 512 MB.
+- **`images-fn-13`:** gpt-oss-20b chose the right option twice, but left out the last bracket of its answer. The program does not
+  guess: after three tries the result is "needs a person".
+- **`search-fn-14`:** Nemotron kept the app as it is, because its size is "the default for most scenarios". It did not
+  mention that the app is busy all day, which makes a VM cheaper. Nothing breaks, but the saving is missed.
 
-| VM | Load (CPU, memory) | Expected | Got in runs 1, 2, 3 | Model calls | Seconds |
-|----|--------------------|----------|---------------------|-------------|---------|
-| `web-vm-01` | 18%, 26% | resize to 2 vCPUs | `D2as_v5` three times | 1, 1, 1 | 40, 31, 31 |
-| `shop-vm-02` | 35%, 55% | keep | keep three times | 1, 1, 1 | 23, 12, 19 |
-| `api-vm-03` | 85%, 70% (too small) | resize, any size that fits | `D4as_v5` three times | 1, 1, 1 | 53, 66, 56 |
-| `orders-vm-04` | 35%, 35%, not user-facing | resize to 4 vCPUs | `D4as_v5` three times | 1, 1, 1 | 21, 18, 32 |
-| `files-vm-05` | 2%, 10% | resize | `F2s_v2` three times | 1, 1, 1 | 30, 20, 27 |
-| `mail-vm-06` | only 3 hours of data | not enough data | not enough data three times | 0, 0, 0 | 0, 0, 0 |
-| `billing-vm-07` | 2%, 10%, tagged disaster-recovery standby | keep | keep three times | 1, 1, 1 | 27, 17, 29 |
+### The eight new examples
 
-- A whole run took 194, 163 and 193 seconds. A VM that reached the model took 12 to 66
-  seconds, 31 on average.
-- "Model calls" counts the decision only. `web-vm-01` is the only VM with a repository, and
-  its file search made 3, 2 and 2 more short calls. It found `infra/main.tf` each time.
-- **Retries: none.**
+| Example | What is special | Expected | Nemotron | gpt-oss-20b |
+|---|---|---|---|---|
+| `batch-vm-21` | tag "load test on this size until end of March" | keep | keep | **miss:** `D2as_v5` |
+| `node-vm-22` | tag "all nodes must have the same size" | keep | keep | keep |
+| `pay-vm-23` | tag "failover copy of pay-vm-01" | keep | keep | keep |
+| `scan-vm-24` | tag "the disk speed of this size, not its CPU" | keep | keep | **miss:** `D2as_v5` |
+| `crm-vm-25` | far too large, and its tags are no reason to keep it | smaller | `D4as_v5` | `D4as_v5` |
+| `trial-vm-26` | not used, and its go-live date is over | turn off or smaller | turn off | turn off |
+| `api-vm-27` | 93% of its memory is in use | larger | `E2s_v5` | `E2s_v5` |
+| `thumbs-fn-28` | uses 300 of its 4,096 MB | less memory | 512 MB | 512 MB |
+| **Right** | | | **8 of 8** | **6 of 8** |
+
+- None of these tags uses Microsoft's exact words. For the first four, Nemotron connected the tag with the right
+  line of Microsoft's list of exceptions and quoted that line.
+- **`batch-vm-21` and `scan-vm-24`:** gpt-oss-20b proposed a smaller size and did not mention the tag. The report did not show
+  the tags then, so a reader of the report could not notice this. Now it shows them for each resource.
+- Nemotron needed 8 decision requests and 15 minutes, gpt-oss-20b 14 requests and 7 minutes.
 
 ### Without a model
 
-The simple rule "take the cheapest resize without problems, or keep" matches **6 of 7**. It
-misses only `billing-vm-07`, which it would resize. `mail-vm-06` is decided by code in both
-cases. So on these examples the model's decisions add one case to the rule.
+The simple rule "take the cheapest option that fits" gets 11 of 14, and 3 of the 8 new ones. Some savings are a
+range, for example "0 to 28 USD". The rule then counts the first figure of the report. If it counts the best
+case instead, it gets 12 of 14 and 4 of 8.
 
-### With and without the disaster-recovery passage
+- On the fourteen it is wrong for `billing-vm-07` (it shrinks the standby server), `docs-vm-09` (it turns off the server that
+  goes live next month) and `images-fn-13` (by the first figure, the smaller memory saves nothing).
+- On the new ones it is wrong for the four with a tag that asks to keep the size (`batch-vm-21`, `node-vm-22`,
+  `pay-vm-23`, `scan-vm-24`) and for `thumbs-fn-28` (as for `images-fn-13`). We wrote these examples to test
+  reading, so half of them are hard for a rule on purpose. So this count does not say
+  how large the difference would be for real resources.
 
-`billing-vm-07` is the case that needs more than numbers. We reviewed it three more times
-and removed from the search result every passage that speaks of disaster recovery,
-failover or standby. That removed one passage, `advisor-resize#7`. It holds the Advisor
-page's **whole list of exceptions**, not only the disaster-recovery line. No other passage
-took its place: the model got the other seven, all from the same page.
+So on the examples where no tag changes the answer, the rule did about as well as the models. Where a tag changes
+the answer, Nemotron did better than the rule every time. gpt-oss-20b also did, except for `batch-vm-21` and
+`scan-vm-24`.
 
-| Was passage `#7` given to the model? | What the model decided |
-|--------------------------------------|------------------------|
-| yes | keep, keep, keep |
-| no | resize to `F2s_v2`, `F2s_v2`, `D2as_v5` |
+### Without the list of exceptions
 
-So the tag alone was **not** enough for this model. It kept the VM only when the passage
-with the exception was in front of it. If the search misses such a passage, the advice can
-be wrong.
+We removed one thing from the search results: the passages that name an exception for the example (for both,
+`advisor-resize#7`, Microsoft's list of cases in which its advice may not apply; for `docs-vm-09` also two passages of other
+pages). Then `gpt-oss-120b` reviewed both VMs three times.
+
+| | With the list | Without it |
+|---|---|---|
+| `billing-vm-07`, tagged as disaster-recovery standby | keep | `F2s_v2`, `F2s_v2`, `F2s_v2` |
+| `docs-vm-09`, tagged `go-live: 2027-01-15` | keep | turned off, turned off, turned off |
+
+With the list, this model had kept both running, in one review each, with the same request as in the final
+version.
+
+The tags were there each time. **If the search misses such a passage, the advice can be wrong.**
+
+### The code check and the files of a move
+
+For `quotes-vm-10`, Nemotron chose the move, then read the app's code again and found nothing that would break. The
+program wrote `function_app.py`, `host.json` and `requirements.txt`. Nobody has run the moved app in Azure yet.
+
+We also gave `gpt-oss-120b` an app that keeps its data in memory in a way that the scan does not find
+(`store = make_store()`, with the class in another file). The model named the line, and the move was ruled out.
+In this test the decision to move was given, not made by the model.
 
 ### Do the quotes support the reasons?
 
-All quotes are really in their passages: the code checks that. Whether they support the
-reason was judged by reading the 11 quotes of run 3 next to their passages. The judging was
-done by an AI assistant (Claude), not by a second person. The rule was strict: a quote
-about the wrong kind of VM does not support its reason, and a quote that leaves out a part
-the reason relies on only supports it partly.
+Every quote is really in its passage: the code checks that. Whether it supports the reason was judged by reading all
+quotes of the fourteen examples next to their reasons. Two AI assistants (both Claude) read all quotes
+independently. No person has checked them yet. The rule was strict: a quote that leaves out a part the reason
+relies on supports it only partly.
 
-| | Count |
-|---|---|
-| Supports the reason | 7 of 11 |
-| Partly | 4 of 11 |
-| Does not support | 0 of 11 |
+The table shows the stricter count of the two:
 
-The four "partly":
-
-- **`billing-vm-07`:** the quote is one line of the list ("... for disaster recovery
-  purposes"). It leaves out the sentence that says what the list is: cases where advice may
-  not apply. So the right decision has no quote that fully carries it.
-- **`api-vm-03`:** the quote gives the user-facing targets, 40% CPU and 60% memory. The new
-  size is expected at **42.5% CPU**, so it misses the CPU target it quotes. The program
-  allows it because it uses 80% for something that does not get smaller. The model named
-  this as a risk in two of the three runs.
-- **`shop-vm-02`:** the reason says Advisor "only" recommends a resize when a cheaper size
-  fits. The quote says when it recommends one, not "only".
-- **`files-vm-05`:** the reason names the CPU and memory targets, the quote has only CPU.
-
-**So read the quotes before you act on a report.**
-
-### The first measurement
-
-Between the two measurements we changed two things in the request to the model:
-
-1. For a VM with no `userFacing`, it said "User-facing: unknown". It now says "unknown, so
-   treat it as user-facing", which is what the calculator always did.
-2. A new rule: the quote itself must say what the text claims the documents say, and two
-   rules need two reasons.
-
-The search, the checks, the examples and the expected answers did not change.
-
-| | First | Second |
+| | Nemotron | gpt-oss-20b |
 |---|---|---|
-| Matches in runs 1, 2, 3 | 7, 7, 7 of 7 | 7, 7, 7 of 7 |
-| Retries | 2 | 0 |
-| `billing-vm-07` with passage `#7` | keep 3 of 3 | keep 3 of 3 |
-| `billing-vm-07` without it | resize 3 of 3 | resize 3 of 3 |
-| Quotes that support the reason | 2 of 11 | 7 of 11 |
-| Partly | 7 of 11 | 4 of 11 |
-| Do not support | 2 of 11 | 0 of 11 |
+| Supports the reason | 14 of 24 | 9 of 18 |
+| Partly | 10 of 24 | 6 of 18 |
+| Does not support it | 0 of 24 | 3 of 18 |
 
-Both sets of quotes were judged with the same rule. The two retries of the first
-measurement were quotes built from separate pieces of a passage. In the first one, the
-model often quoted the target for VMs that are not user-facing for a VM whose use was
-unknown. In the second, only `orders-vm-04`, which is not user-facing, got that target.
-Each measurement is only three runs on seven examples, so do not read the difference as a
-precise figure.
+The other reading found 17, 7 and 0 for Nemotron, and 10, 5 and 3 for gpt-oss-20b. "Partly" often means that the
+quote covers only a part, for example the CPU limit when the reason also names memory. Or it is one line of
+Microsoft's list of exceptions, without the sentence that says what the list is.
+
+A right decision can have a wrong reason. For `search-fn-14`, gpt-oss-20b quoted that a VM makes sense when demand
+"can fluctuate", but this app is busy all day. For `api-vm-03` it quoted that a resize makes a VM cheaper, but the right
+size costs more. **So read the quotes before you act on a report.**
+
+### What we changed while measuring
+
+| Instructions | Model | Right of 14 | What was wrong |
+|---|---|---|---|
+| Without a goal, and without some facts about the code and the load | `qwen3.8-27b` | 11 | three savings not taken |
+| With these facts, still without a goal | `qwen3.8-27b` | 11 | the same three |
+| With these facts, still without a goal | `gpt-oss-120b` | 9 | four savings not taken or too small, and an overloaded VM kept |
+| "Choose the cheapest that fits" | `qwen3.8-27b` | stopped after 9 | turned off `docs-vm-09` |
+| "Of the options that keep it running, choose the cheapest" | both | stopped after 10 and 13 | never turned off the unused `hr-vm-08` |
+| The final ones: also "if no exception applies, choose shutdown" | Nemotron and `gpt-oss-20b` | 13 and 12 | see [the fourteen examples](#the-fourteen-examples) |
+
+An earlier version, for the size of a VM only, was measured on the first seven examples with NVIDIA's
+`nemotron-3-ultra-550b-a55b`: 7 of 7, three times.
 
 ## Tests
 
