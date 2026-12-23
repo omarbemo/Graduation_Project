@@ -1,5 +1,6 @@
 import json
 import re
+from datetime import date
 
 import pytest
 
@@ -525,6 +526,58 @@ def test_an_unused_vm_is_offered_to_be_turned_off():
     # It has no load after the change, so no empty line about one.
     block = text.split("Option ID: shutdown\n")[1].split("\n\n")[0]
     assert "expected load" not in block
+
+
+DAYS = {"first_day": date(2026, 12, 7), "last_day": date(2026, 12, 14)}
+MEASURED = "Days of data: 7\nMeasured from 2026-12-07 to 2026-12-14\n"
+AHEAD = ("- A date in a tag or name after the last measured day lies ahead, and the measured load "
+         "says nothing about the time after it.")
+
+
+def dated(kind):
+    """The item, its options and its prompt; it goes live after it was measured."""
+    raw = {"tags": {"go-live": "2027-01-15"}}
+    if kind == "a move":
+        return moving(vm(cpu_avg=9, cpu_max=50, raw=raw, **DAYS))
+    item = function_app(raw=raw, **DAYS) if kind == "a Function app" else idle_vm(raw=raw, **DAYS)
+    choices = function_choices(item) if kind == "a Function app" else vm_options(item, hourly)
+    return item, choices, prompt(item, choices)
+
+
+NEW_OPTIONS = ["turning off", "a move", "a Function app"]
+
+
+@pytest.mark.parametrize("kind", NEW_OPTIONS)
+def test_the_measured_days_are_said_with_a_new_option(kind):
+    item, choices, text = dated(kind)
+    assert MEASURED in text and AHEAD in " ".join(text.split())
+    item.first_day = item.last_day = None
+    text = prompt(item, choices)
+    assert "Measured from" not in text and "lies ahead" not in text
+
+
+def test_the_measured_days_are_not_said_without_a_new_option():
+    assert prompt(vm(**DAYS)) == prompt()
+
+
+@pytest.mark.parametrize("kind", NEW_OPTIONS)
+@pytest.mark.parametrize("text, wrong", [
+    ("It goes live on 2027-01-15, after the last measured day.", None),
+    ("It goes live on 15 January 2027.", None), ("It goes live on January 15, 2027.", None),
+    ("It goes live on the 15th of January.", None), ("It goes live in January 2027.", None),
+    ("It goes live in 2027.", None), ("It was measured from 2026-12-07 to 2026-12-14.", None),
+    ("It was measured from 7 to 14 December 2026.", None),
+    ("It goes live on 15 March 2027.", "date 15 March 2027"),
+    ("It goes live on 2027-03-15.", "date 2027-03-15"),
+    ("It goes live on 14 January 2027.", "date 14 January 2027"),
+    ("It goes live on 15 December 2026.", "date 15 December 2026"),
+    ("It goes live in 2028.", "number 2028"),
+    ("It saves 14 percent.", "number 14")])
+def test_only_a_date_that_was_given_may_be_named(kind, text, wrong):
+    item, choices, asked = dated(kind)
+    d = decision(text, action="keep", option_id="keep", risks=["The load may change."])
+    problems = check_decision(d, choices, passages, asked)
+    assert problems == [] if wrong is None else [wrong in p for p in problems] == [True]
 
 
 def test_a_move_is_offered_with_what_the_code_shows():
