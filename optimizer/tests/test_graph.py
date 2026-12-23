@@ -43,7 +43,7 @@ def make(*replies, passages=(PASSAGE,), files=FOUND):
         asked.append(change)
         return files
 
-    return Deps(llm, hourly, lambda item: list(passages), find_files), llm, asked
+    return Deps(llm, hourly, lambda item, options: list(passages), find_files), llm, asked
 
 
 def review(item=None, *replies, **kwargs):
@@ -152,7 +152,7 @@ def test_one_failure_does_not_stop_the_others(caplog):
 def test_an_error_keeps_the_options_already_calculated():
     deps, _, _ = make()
 
-    def search(item):
+    def search(item, options):
         raise OSError("/home/someone/index is broken")
 
     deps.search = search
@@ -246,7 +246,7 @@ def test_a_review_that_breaks_keeps_the_count_of_calls():
 def test_no_price_for_the_current_size_needs_a_person_and_says_why():
     deps, llm, _ = make()
     searched = []
-    deps.search = searched.append
+    deps.search = lambda *asked: searched.append(asked)
     [result] = review_all([vm(vm_size="Standard_D8s_v5")], deps).results
     assert result.outcome == "needs_review"
     assert result.problems == ["no price for Standard_D8s_v5 in eastus"]

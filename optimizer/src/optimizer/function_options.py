@@ -53,6 +53,7 @@ def _other_sizes(item: ReviewItem) -> list[int]:
 def _memory(item: ReviewItem, size: int, keep: Option, today: float,
             prices: FunctionPrices) -> Option | None:
     """The same load on another instance size. None when it could save nothing."""
+    assumptions = keep.assumptions
     listed = _list_price(item, size, prices)
     if size < item.instance_memory_mb:
         if not today:
@@ -63,6 +64,8 @@ def _memory(item: ReviewItem, size: int, keep: Option, today: float,
             return None
         # With as much less CPU, a run can take as much longer: then nothing is saved.
         expensive = keep.monthly_cost
+        assumptions = [*assumptions,
+                       "with less CPU a run can take longer; then nothing is saved"]
         strict = item.user_facing is not False      # unknown counts as user-facing
         limit = STRICT["memory"] if strict else CEILING
     else:
@@ -75,7 +78,7 @@ def _memory(item: ReviewItem, size: int, keep: Option, today: float,
     best = round(keep.monthly_cost - cheap, 2) if cheap != expensive else None
     return _flex(item, size, id=f"memory:{size}", action="modify", limit=limit,
                  monthly_cost=expensive, saving=round(keep.monthly_cost - expensive, 2),
-                 best_saving=best, assumptions=keep.assumptions)
+                 best_saving=best, assumptions=assumptions)
 
 
 def _flex(item: ReviewItem, size: int, limit: int, **figures) -> Option:

@@ -14,8 +14,10 @@ from optimizer.knowledge import (
     open_index,
     queries_for,
     search_for,
+    searches_for,
 )
-from builders import vm
+from optimizer.models import Option
+from builders import function_app, vm
 
 SOURCE = {"id": "advisor-resize", "url": "https://learn.microsoft.com/page", "tags": ["vm"]}
 PAGE = """---
@@ -102,8 +104,19 @@ def test_html_reply_is_refused_and_old_copy_kept(tmp_path, monkeypatch, reply):
 def test_every_source_has_a_tag_and_unique_id():
     sources = load_sources()
 
-    assert len({s["id"] for s in sources}) == len(sources) == 3
-    assert all(s["tags"] == ["vm"] for s in sources)
+    tags = {s["id"]: s["tags"] for s in sources}
+    assert len(tags) == len(sources) == 9
+    assert tags == {
+        "vm-well-architected": ["vm"],          # the vm collection stays as it was
+        "advisor-resize": ["vm"],
+        "cost-components": ["vm"],
+        "functions-well-architected": ["functions"],
+        "functions-hosting": ["functions", "move"],
+        "functions-flex": ["functions"],
+        "functions-costs": ["functions", "move"],
+        "functions-best-practices": ["functions", "move"],
+        "choose-compute": ["move"],
+    }
     assert all(s["url"].startswith("https://learn.microsoft.com/en-us/azure/") for s in sources)
 
 
@@ -150,7 +163,7 @@ def test_exceptions_always_get_a_place():
     exceptions = ["rule0"] + [f"exception{n}" for n in range(14)]      # 1 shared
     index = FakeIndex(rules, exceptions)
 
-    ids = [p.id for p in search_for(index, vm())]
+    ids = [p.id for p in search_for(index, vm(), [])]
 
     assert ids == rules[:5] + exceptions[1:4]
     assert [call[1:] for call in index.calls] == [("vm", 15, 15)] * 2
@@ -158,8 +171,78 @@ def test_exceptions_always_get_a_place():
 
 
 def test_a_small_index_gives_what_it_has():
-    assert [p.id for p in search_for(FakeIndex(["a", "b"], ["b", "c"]), vm())] == ["a", "b", "c"]
-    assert search_for(FakeIndex([], []), vm()) == []
+    index = FakeIndex(["a", "b"], ["b", "c"])
+    assert [p.id for p in search_for(index, vm(), [])] == ["a", "b", "c"]
+    assert search_for(FakeIndex([], []), vm(), []) == []
+
+
+def test_the_queries_of_todays_vms_are_unchanged():
+    assert queries_for(vm()) == (
+        "Resize recommendation for an underutilized Linux virtual machine "
+        "Standard_D4s_v5 running an unknown, maybe user-facing, workload: CPU P95 18%, "
+        "memory 26% used. Which utilization limits apply?",
+        "When should a virtual machine resize recommendation not be adopted? "
+        "Scenarios where low utilization is by design.")
+
+
+def option(option_id, action="modify", fits=True):
+    return Option(id=option_id, action=action, target="x", vcpus=1, memory_gib=1,
+                  monthly_cost=1, saving=1, expected={}, limits={}, fits=fits)
+
+
+KEEP = option("keep", "keep")
+OFF = option("shutdown", "shutdown")
+TO_FUNCTIONS = option("functions:flex-512", "migrate")
+TO_VM = option("vm:Standard_B2s", "migrate")
+
+
+def asked(item, choices):
+    return [(tag, keep) for _, tag, keep in searches_for(item, choices)]
+
+
+@pytest.mark.parametrize("choices, extra", [
+    ([KEEP, option("resize:x")], []),
+    ([KEEP, OFF], [("vm", 3)]),
+    ([KEEP, TO_FUNCTIONS], [("move", 5)]),
+    ([KEEP, OFF, TO_FUNCTIONS], [("vm", 3), ("move", 5)]),
+    ([KEEP, TO_FUNCTIONS.model_copy(update={"fits": False})], []),
+])
+def test_a_vm_is_searched_for_what_it_is_offered(choices, extra):
+    assert asked(vm(), choices) == [("vm", 5), ("vm", 3), *extra]
+    queries = [query for query, _, _ in searches_for(vm(), choices)]
+    assert tuple(queries[:2]) == queries_for(vm())
+
+
+@pytest.mark.parametrize("choices, extra", [
+    ([KEEP, option("memory:512")], []),
+    ([KEEP, TO_VM], [("move", 5)]),
+    ([KEEP, TO_VM.model_copy(update={"fits": False})], []),
+])
+def test_a_function_app_is_searched_in_its_own_pages(choices, extra):
+    item = function_app()
+    assert asked(item, choices) == [("functions", 5), ("functions", 3), *extra]
+
+
+@pytest.mark.parametrize("memory", [200, None])
+def test_no_query_names_the_resource(memory):
+    made = [*searches_for(function_app(memory=memory), [KEEP, TO_VM]),
+            *searches_for(vm(), [KEEP, OFF, TO_FUNCTIONS])]
+    text = " ".join(query for query, _, _ in made)
+    assert not any(word in text for word in
+                   ("orders-func", "web-vm-01", "subscriptions", "None"))
+
+
+def test_every_search_adds_only_passages_not_taken_yet():
+    index = FakeIndex([f"a{n}" for n in range(15)], ["a0", "b1", "b2", "b3", "b4"],
+                      ["b1", "off1", "a1", "off2", "off3", "off4"],
+                      ["off1", "a0", "m1", "m2", "m3", "m4", "m5", "m6"])
+
+    ids = [p.id for p in search_for(index, vm(), [KEEP, OFF, TO_FUNCTIONS])]
+
+    assert ids == ["a0", "a1", "a2", "a3", "a4", "b1", "b2", "b3",
+                   "off1", "off2", "off3", "m1", "m2", "m3", "m4", "m5"]
+    assert [call[1:] for call in index.calls] == [
+        ("vm", 15, 15), ("vm", 15, 15), ("vm", 15, 15), ("move", 15, 15)]
 
 
 def test_home_can_be_moved(monkeypatch, tmp_path):

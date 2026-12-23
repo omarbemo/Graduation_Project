@@ -13,5 +13,35 @@
     "id": "cost-components",
     "url": "https://learn.microsoft.com/en-us/azure/well-architected/cost-optimization/optimize-component-costs",
     "tags": ["vm"]
+  },
+  {
+    "id": "functions-well-architected",
+    "url": "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-functions",
+    "tags": ["functions"]
+  },
+  {
+    "id": "functions-hosting",
+    "url": "https://learn.microsoft.com/en-us/azure/azure-functions/functions-scale",
+    "tags": ["functions", "move"]
+  },
+  {
+    "id": "functions-flex",
+    "url": "https://learn.microsoft.com/en-us/azure/azure-functions/flex-consumption-plan",
+    "tags": ["functions"]
+  },
+  {
+    "id": "functions-costs",
+    "url": "https://learn.microsoft.com/en-us/azure/azure-functions/functions-consumption-costs",
+    "tags": ["functions", "move"]
+  },
+  {
+    "id": "functions-best-practices",
+    "url": "https://learn.microsoft.com/en-us/azure/azure-functions/functions-best-practices",
+    "tags": ["functions", "move"]
+  },
+  {
+    "id": "choose-compute",
+    "url": "https://learn.microsoft.com/en-us/azure/architecture/guide/technology-choices/compute-decision-tree",
+    "tags": ["move"]
   }
 ]

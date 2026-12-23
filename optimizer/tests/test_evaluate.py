@@ -129,9 +129,9 @@ def test_each_line_is_printed_before_the_next_review(capsys):
     deps, _, _ = make(GOOD)
     seen = []
 
-    def search(item):
+    def search(item, options):
         seen.append(capsys.readouterr().out)
-        return deps.search(item)
+        return deps.search(item, options)
 
     evaluate.measure(items(), EXPECTED, replace(deps, search=search), runs=1)
     assert seen[0] == "" and "first" in seen[1]

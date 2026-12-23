@@ -8,11 +8,12 @@ import requests
 
 from mini_rag.doc_index import Doc, DocIndex, Passage
 from optimizer.calculator import under_pressure
-from optimizer.models import ReviewItem
+from optimizer.models import Option, ReviewItem
 
-TAG = "vm"
 POOL = 15                   # passages found for each query
-SIZING, EXCEPTIONS = 5, 3   # passages kept from each, so the exceptions are never crowded out
+# Passages kept from each query, so that what argues against a change is never crowded out.
+SIZING, EXCEPTIONS = 5, 3
+MOVING = 5
 SITE_SUFFIX = " | Microsoft Learn"
 
 
@@ -77,11 +78,57 @@ def queries_for(item: ReviewItem) -> tuple[str, str]:
     return rules, exceptions
 
 
-def search_for(index: DocIndex, item: ReviewItem) -> list[Passage]:
-    first, second = (index.search(q, TAG, k=POOL, pool=POOL) for q in queries_for(item))
-    chosen = first[:SIZING]
-    taken = {p.id for p in chosen}
-    return chosen + [p for p in second if p.id not in taken][:EXCEPTIONS]
+def searches_for(item: ReviewItem, options: list[Option]) -> list[tuple[str, str, int]]:
+    """Each search as (query, collection, passages to keep). Only for what is offered."""
+    movable = any(o.action == "migrate" and o.fits for o in options)
+    if item.kind == "function_app":
+        return _function_searches(item, movable)
+
+    rules, exceptions = queries_for(item)
+    searches = [(rules, "vm", SIZING), (exceptions, "vm", EXCEPTIONS)]
+    if any(o.id == "shutdown" for o in options):
+        searches.append((
+            "When to shut down or deallocate an unused virtual machine, and when not to: "
+            "standby, disaster recovery or occasional use.", "vm", EXCEPTIONS))
+    if movable:
+        searches.append((
+            "Should an HTTP app move from a virtual machine to Azure Functions? Trade-off "
+            "between control and ease of management, request timeout limits, long-running "
+            "work, stateless functions.", "move", MOVING))
+    return searches
+
+
+def _function_searches(item: ReviewItem, movable: bool) -> list[tuple[str, str, int]]:
+    load = item.function_load
+    memory = "" if load.memory_mb is None else f", {load.memory_mb:.0f} MB of memory in use"
+    searches = [
+        (f"Which instance memory size should a Flex Consumption function app use, and what "
+         f"does it cost? {item.instance_memory_mb} MB instances{memory}, "
+         f"{load.executions_month:.0f} executions and {load.gb_seconds_month:.0f} "
+         f"GB-seconds a month.", "functions", SIZING),
+        # Asked as what a smaller size takes away, or only billing tables are found.
+        ("A smaller instance memory size gets less CPU and handles fewer concurrent "
+         "executions. CPU-bound and IO-bound work, memory use, concurrency.",
+         "functions", EXCEPTIONS),
+    ]
+    if movable:
+        searches.append((
+            "Should a function app move to a virtual machine? Trade-off between control "
+            "and ease of management, request timeout limits, long-running work, "
+            "stateless functions.", "move", MOVING))
+    return searches
+
+
+def search_for(index: DocIndex, item: ReviewItem, options: list[Option]) -> list[Passage]:
+    """The passages of every search, in that order and none twice."""
+    chosen: list[Passage] = []
+    taken: set[str] = set()
+    for query, tag, keep in searches_for(item, options):
+        found = index.search(query, tag, k=POOL, pool=POOL)
+        new = [p for p in found if p.id not in taken][:keep]
+        chosen += new
+        taken.update(p.id for p in new)
+    return chosen
 
 
 def open_index() -> DocIndex:

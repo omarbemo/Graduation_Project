@@ -44,7 +44,7 @@ class Deps:
     """Everything from outside, so that tests can replace it."""
     llm: BaseChatModel
     hourly: HourlyPrice
-    search: Callable[[ReviewItem], list[Passage]]
+    search: Callable[[ReviewItem, list[Option]], list[Passage]]
     find_files: Callable[[ReviewItem, str], CodeFiles]     # second: the change in words
 
 
@@ -140,7 +140,7 @@ def _calculate_options(deps: Deps, state: State) -> State:
 
 
 def _search_documents(deps: Deps, state: State) -> State:
-    passages = deps.search(state["item"])
+    passages = deps.search(state["item"], state["options"])
     if not passages:
         return {"outcome": "needs_review", "problems": [NO_PASSAGES]}
     messages = start_messages(state["item"], state["options"], passages)
