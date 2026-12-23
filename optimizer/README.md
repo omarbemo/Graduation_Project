@@ -585,9 +585,9 @@ About running it:
 - **One run at a time**: two runs would open the same document index.
 - `LOCATOR_MAX_PROMPT_TOKENS` makes only the file search smaller, not the decision and not the code
   check.
-- Groq's free account has small limits, listed under [set up](#set-up). One decision request on the
-  seven measured VMs was about 3,400 to 4,100 input tokens, as counted by NVIDIA's model. A request with
-  a move is longer, and the code check sends the whole app. So expect waiting or refused calls.
+- Groq's free account has small limits, listed under [set up](#set-up). In the measured runs, one decision
+  request had about 2,600 to 5,600 input tokens. The longest was for `quotes-vm-10`, which can be moved to
+  Azure Functions. The code check also sends the whole app. So expect waiting or refused calls.
 - A local model needs a context window (the most text it can read at once) that holds the whole request.
 
 ## The measurement

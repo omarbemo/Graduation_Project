@@ -43,9 +43,11 @@ For Function apps:
 - [x] Add "turn off a VM nobody uses".
 - [x] Add the move from a VM to Azure Functions, with the code from the `Migration` branch.
 - [x] Add changes to Function apps, and moves from a Function app to a VM.
-- [ ] Measure the decisions on all fourteen examples. The numbers in `optimizer/README.md` cover the first seven only.
-- [ ] Choose the production model (GLM or a frontier model, one of the strongest models that exist) and the contract, including what it says about customer code. Then measure it with `evaluate`. OpenRouter is connected (`--llm openrouter`). The free services are used for testing only.
+- [x] Measure the decisions on all fourteen examples.
+- [ ] Choose the production model (GLM or a frontier model, one of the strongest models that exist) and the contract, including what it says about customer code. Then measure it with `evaluate --runs 3`: the free accounts allowed only one run per model, so we do not know how much the answers of one model vary. OpenRouter is connected (`--llm openrouter`). The free services are used for testing only.
 - [ ] Review the instructions to the model again with the production model, on examples that were not used before. They were adjusted while testing with small, free models.
+- [ ] Let the model ask for more before it decides, at most five times: another calculation, or another search in the documents. Compare the number of right decisions before and after, and keep it only if that number rises. It was postponed because the free limits do not allow a fair comparison.
+- [ ] When the model's JSON is not complete (for example a bracket is missing), say exactly that in the correction. Today it only says that there is no JSON object with a "final" object in it, and a small model then failed three times (`optimizer/src/optimizer/decision.py`).
 - [ ] Try a local model (`--llm ollama`), for customers whose code must not go to an outside service. This path has not been tested.
 - [ ] Limit `repoPath` to one folder before the program is offered through a web address. Today it can name any folder on the computer.
 - [ ] A file of the app with `secret` in its name is not opened, and that is only a warning. It should rule a move out, or a person should confirm it (`optimizer/src/optimizer/code_scan.py`).
