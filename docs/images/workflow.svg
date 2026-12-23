@@ -144,8 +144,8 @@
 <path d="M858 1080H902" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
 <path d="M911 1080l-13 -8v16z" fill="#8CA0B3"/>
 <path d="M1175 1080H1204" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
-<text x="1043.0" y="1138" font-size="16" fill="#4A6076" font-weight="400" text-anchor="middle" >also when no price or no</text>
-<text x="1043.0" y="1159" font-size="16" fill="#4A6076" font-weight="400" text-anchor="middle" >guidance can be found</text>
+<text x="1043.0" y="1138" font-size="16" fill="#4A6076" font-weight="400" text-anchor="middle" >or: resource not supported,</text>
+<text x="1043.0" y="1159" font-size="16" fill="#4A6076" font-weight="400" text-anchor="middle" >no price or no guidance found</text>
 <path d="M1204 294V1636H816" fill="none" stroke="#8CA0B3" stroke-width="3" stroke-linejoin="round"/>
 <path d="M806 1636l13 -8v16z" fill="#8CA0B3"/>
 <text x="1012" y="1624" font-size="17" fill="#12304A" font-weight="700" text-anchor="middle" >every result goes into the report</text></svg>

@@ -27,9 +27,9 @@ Check: `rg --version` must print a version. Without `rg`, every locate call fail
 
 ```bash
 git clone https://github.com/omarbemo/resource_locator.git
-cd resource_locator
+cd resource_locator/resource_locator    # the locator is one of the folders in this repository
 uv sync                 # creates .venv and installs app + dev dependencies
-uv run pytest -q        # expect: 189 passed, 2 deselected
+uv run pytest -q        # expect: 212 passed, 1 skipped, 2 deselected
 ```
 
 The deselected tests are the integration tests: one needs a real Repowise index (see section 6), the other real Mini-RAG models (see section 6b).
