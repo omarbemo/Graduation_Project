@@ -17,7 +17,7 @@
   {
     "id": "functions-well-architected",
     "url": "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-functions",
-    "tags": ["functions"]
+    "tags": ["functions", "move"]
   },
   {
     "id": "functions-hosting",
@@ -35,13 +35,18 @@
     "tags": ["functions", "move"]
   },
   {
-    "id": "functions-best-practices",
-    "url": "https://learn.microsoft.com/en-us/azure/azure-functions/functions-best-practices",
+    "id": "functions-reliability",
+    "url": "https://learn.microsoft.com/en-us/azure/azure-functions/performance-reliability",
     "tags": ["functions", "move"]
   },
   {
-    "id": "choose-compute",
-    "url": "https://learn.microsoft.com/en-us/azure/architecture/guide/technology-choices/compute-decision-tree",
+    "id": "vm-overview",
+    "url": "https://learn.microsoft.com/en-us/azure/virtual-machines/overview",
+    "tags": ["move"]
+  },
+  {
+    "id": "functions-overview",
+    "url": "https://learn.microsoft.com/en-us/azure/azure-functions/functions-overview",
     "tags": ["move"]
   }
 ]

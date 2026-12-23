@@ -68,6 +68,20 @@ def test_the_printed_quote_is_the_checked_one():
     assert result.reasons[0].quote == QUOTE
 
 
+def test_the_search_is_given_the_calculated_options():
+    deps, _, _ = make()
+    asked = []
+
+    def search(item, options):
+        asked.append((item.id, [o.id for o in options]))
+        return [PASSAGE]
+
+    deps.search = search
+    [result] = review_all([vm()], deps).results
+    assert asked == [("vm-1", [o.id for o in result.options])]
+    assert "resize:Standard_D2s_v5" in asked[0][1]
+
+
 def test_keep_does_not_locate_files():
     result, _, asked = review(None, KEEP)
     assert result.outcome == "keep" and result.chosen.id == "keep"

@@ -13,7 +13,7 @@ from optimizer.models import Option, ReviewItem
 POOL = 15                   # passages found for each query
 # Passages kept from each query, so that what argues against a change is never crowded out.
 SIZING, EXCEPTIONS = 5, 3
-MOVING = 5
+FOR, AGAINST = 3, 3         # for a move, like the two for a resize
 SITE_SUFFIX = " | Microsoft Learn"
 
 
@@ -91,10 +91,13 @@ def searches_for(item: ReviewItem, options: list[Option]) -> list[tuple[str, str
             "When to shut down or deallocate an unused virtual machine, and when not to: "
             "standby, disaster recovery or occasional use.", "vm", EXCEPTIONS))
     if movable:
-        searches.append((
-            "Should an HTTP app move from a virtual machine to Azure Functions? Trade-off "
-            "between control and ease of management, request timeout limits, long-running "
-            "work, stateless functions.", "move", MOVING))
+        searches += [
+            ("Which work suits Azure Functions? Build a scalable web API; unpredictable "
+             "workloads with infrequent operations, no charge when idle.", "move", FOR),
+            ("Long running functions, background tasks that must complete, stateless "
+             "functions with no state in memory. Steady load, need for control.",
+             "move", AGAINST),
+        ]
     return searches
 
 
@@ -112,10 +115,13 @@ def _function_searches(item: ReviewItem, movable: bool) -> list[tuple[str, str, 
          "functions", EXCEPTIONS),
     ]
     if movable:
-        searches.append((
-            "Should a function app move to a virtual machine? Trade-off between control "
-            "and ease of management, request timeout limits, long-running work, "
-            "stateless functions.", "move", MOVING))
+        searches += [
+            ("A virtual machine for a steady, predictable load that needs more control "
+             "over the computing environment.", "move", FOR),
+            ("Why stay on Azure Functions instead of maintaining a virtual machine: no "
+             "patching of servers, automatic scaling, and you aren't charged when the app "
+             "is idle.", "move", AGAINST),
+        ]
     return searches
 
 

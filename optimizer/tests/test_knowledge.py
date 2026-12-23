@@ -105,17 +105,18 @@ def test_every_source_has_a_tag_and_unique_id():
     sources = load_sources()
 
     tags = {s["id"]: s["tags"] for s in sources}
-    assert len(tags) == len(sources) == 9
+    assert len(tags) == len(sources) == 10
     assert tags == {
         "vm-well-architected": ["vm"],          # the vm collection stays as it was
         "advisor-resize": ["vm"],
         "cost-components": ["vm"],
-        "functions-well-architected": ["functions"],
+        "functions-well-architected": ["functions", "move"],
         "functions-hosting": ["functions", "move"],
         "functions-flex": ["functions"],
         "functions-costs": ["functions", "move"],
-        "functions-best-practices": ["functions", "move"],
-        "choose-compute": ["move"],
+        "functions-reliability": ["functions", "move"],
+        "vm-overview": ["move"],                # why a VM
+        "functions-overview": ["move"],         # why Functions
     }
     assert all(s["url"].startswith("https://learn.microsoft.com/en-us/azure/") for s in sources)
 
@@ -203,8 +204,8 @@ def asked(item, choices):
 @pytest.mark.parametrize("choices, extra", [
     ([KEEP, option("resize:x")], []),
     ([KEEP, OFF], [("vm", 3)]),
-    ([KEEP, TO_FUNCTIONS], [("move", 5)]),
-    ([KEEP, OFF, TO_FUNCTIONS], [("vm", 3), ("move", 5)]),
+    ([KEEP, TO_FUNCTIONS], [("move", 3), ("move", 3)]),
+    ([KEEP, OFF, TO_FUNCTIONS], [("vm", 3), ("move", 3), ("move", 3)]),
     ([KEEP, TO_FUNCTIONS.model_copy(update={"fits": False})], []),
 ])
 def test_a_vm_is_searched_for_what_it_is_offered(choices, extra):
@@ -215,7 +216,7 @@ def test_a_vm_is_searched_for_what_it_is_offered(choices, extra):
 
 @pytest.mark.parametrize("choices, extra", [
     ([KEEP, option("memory:512")], []),
-    ([KEEP, TO_VM], [("move", 5)]),
+    ([KEEP, TO_VM], [("move", 3), ("move", 3)]),
     ([KEEP, TO_VM.model_copy(update={"fits": False})], []),
 ])
 def test_a_function_app_is_searched_in_its_own_pages(choices, extra):
@@ -232,17 +233,34 @@ def test_no_query_names_the_resource(memory):
                    ("orders-func", "web-vm-01", "subscriptions", "None"))
 
 
+@pytest.mark.parametrize("item, choice, for_it, against_it", [
+    (vm(), TO_FUNCTIONS,
+     ["web API", "infrequent", "unpredictable", "idle"],
+     ["Long running", "background tasks", "stateless", "memory", "Steady", "control"]),
+    (function_app(), TO_VM,
+     ["steady", "predictable", "control"],
+     ["maintain", "patching", "idle", "scaling"]),
+], ids=["to-functions", "to-a-vm"])
+def test_a_move_is_searched_for_and_against(item, choice, for_it, against_it):
+    """Two searches, so that the warnings cannot be crowded out."""
+    found = [query for query, tag, _ in searches_for(item, [KEEP, choice]) if tag == "move"]
+    first, second = found
+    assert all(word.lower() in first.lower() for word in for_it)
+    assert all(word.lower() in second.lower() for word in against_it)
+
+
 def test_every_search_adds_only_passages_not_taken_yet():
     index = FakeIndex([f"a{n}" for n in range(15)], ["a0", "b1", "b2", "b3", "b4"],
                       ["b1", "off1", "a1", "off2", "off3", "off4"],
-                      ["off1", "a0", "m1", "m2", "m3", "m4", "m5", "m6"])
+                      ["off1", "a0", "m1", "m2", "m3", "m4"],
+                      ["m1", "n1", "a2", "n2", "n3", "n4"])
 
     ids = [p.id for p in search_for(index, vm(), [KEEP, OFF, TO_FUNCTIONS])]
 
     assert ids == ["a0", "a1", "a2", "a3", "a4", "b1", "b2", "b3",
-                   "off1", "off2", "off3", "m1", "m2", "m3", "m4", "m5"]
+                   "off1", "off2", "off3", "m1", "m2", "m3", "n1", "n2", "n3"]
     assert [call[1:] for call in index.calls] == [
-        ("vm", 15, 15), ("vm", 15, 15), ("vm", 15, 15), ("move", 15, 15)]
+        ("vm", 15, 15), ("vm", 15, 15), ("vm", 15, 15), ("move", 15, 15), ("move", 15, 15)]
 
 
 def test_home_can_be_moved(monkeypatch, tmp_path):
