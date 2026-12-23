@@ -923,6 +923,51 @@ def test_a_pool_of_threads_made_at_the_start(repo, code, line):
     assert result.warnings == []
 
 
+PROCESSES = ("from functools import cache, lru_cache\nfrom fastapi import Depends\n"
+             "from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor\n"
+             "def make():\n    return ProcessPoolExecutor(2)\n")
+
+
+@pytest.mark.parametrize("code, line", [
+    ("POOL = make()\n", 7),
+    ("def pool():\n    found = make()\n    return found\nPOOL = pool()\n", 7),
+    ("app.state.pool = make()\n", 7),
+    ("@app.get('/')\nasync def f(request):\n    request.app.state.pool = await make()\n", 7),
+    ("@lru_cache\ndef get_pool():\n    return ThreadPoolExecutor()\n@app.get('/')\n"
+     "def f(pool=Depends(get_pool)):\n    pool.submit(print)\n", 10),
+    ("@cache\ndef get_pool():\n    pool = make()\n    return pool\n", 7),
+    ("@lru_cache(maxsize=1)\ndef get_pool():\n    return make()\n", 7),
+    # in a start hook
+    ("@app.on_event('startup')\ndef start():\n    app.state.pool = make()\n", 7),
+    ("def fill():\n    global POOL\n    POOL = ThreadPoolExecutor()\n"
+     "async def life(app):\n    fill()\n    yield\nAPIRouter(lifespan=life)\n", 10),
+    # in an object
+    ("class Jobs:\n    def __init__(self):\n        self.pool = make()\n"
+     "def jobs():\n    return Jobs()\nJOBS = jobs()\n", 7),
+    ("class Jobs:\n    def start(self):\n        self.pool = make()\nJOBS = Jobs()\n"
+     "@app.on_event('startup')\ndef start():\n    JOBS.start()\n", 7),
+])
+def test_a_pool_that_a_helper_makes_at_the_start(repo, code, line):
+    result = scan(repo, PROCESSES + code)
+    assert [b.line for b in result.blockers if "ready for work" in b.what] == [line]
+    assert not [w for w in result.warnings if w.line == line]
+
+
+@pytest.mark.parametrize("code", [
+    "@app.get('/')\ndef f():\n    with make() as pool:\n        list(pool.map(print, 'ab'))\n",
+    "@app.get('/')\ndef f(pool=Depends(make)):\n    pool.submit(print).result()\n",
+    # The result is kept, and the pool is gone.
+    "@lru_cache\ndef total():\n    with ThreadPoolExecutor() as pool:\n"
+    "        return sum(pool.map(len, 'ab'))\n",
+    "def load():\n    with ThreadPoolExecutor() as pool:\n"
+    "        return list(pool.map(len, 'ab'))\nSIZES = load()\n",
+])
+def test_a_pool_for_one_request_or_one_piece_of_work_is_a_warning(repo, code):
+    result = scan(repo, PROCESSES + code)
+    assert result.blockers == []
+    assert [w.line for w in result.warnings if "threads or processes" in w.what] == [7]
+
+
 def test_a_pool_of_threads_made_with_the_app(repo):
     repo({"requirements.txt": "fastapi", "main.py":
           "from concurrent.futures import ThreadPoolExecutor\nfrom fastapi import FastAPI\n"

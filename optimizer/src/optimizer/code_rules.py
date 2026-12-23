@@ -63,6 +63,7 @@ USES = {
 POOLS = {"concurrent.futures.ThreadPoolExecutor", "concurrent.futures.ProcessPoolExecutor",
          "concurrent.futures.thread.ThreadPoolExecutor",
          "concurrent.futures.process.ProcessPoolExecutor"}
+KEEPS_RESULT = {"functools.lru_cache", "functools.cache"}
 MAY_USE = {
     "fastapi.BackgroundTasks": AFTERWARDS, "fastapi.background.BackgroundTasks": AFTERWARDS,
     "starlette.background.BackgroundTasks": AFTERWARDS,
@@ -151,7 +152,7 @@ def check_code(code: Code, defaults: set[int], app: str) -> Places:
     changed without changing the code, so it is a warning and not a blocker."""
     blockers, warnings, changes = [], [], {}
     kept, for_logging = _kept_in_memory(code, app), _for_logging(code)
-    hooks, starting = _start_hooks(code), _set_up_objects(code)
+    pools = _kept_pools(code, app)
     for source in code.sources:
         has_fastapi = {*FASTAPI, "fastapi"} & set(source.names.values())
         no_text = set()                      # descriptions, and parts of a longer text
@@ -167,23 +168,15 @@ def check_code(code: Code, defaults: set[int], app: str) -> Places:
                 no_text.update((id(node.left), id(node.right)))
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 own = list(own_nodes(node.body, stop=FUNCTIONS))
-                if has_fastapi and any(isinstance(n, ast.Call) and view.name(n.func) in FASTAPI
-                                       for n in own):
+                if has_fastapi and _makes_app(own, view):
                     at_start.update(map(id, own))
-                    starting.update(map(id, own))
-                if (view.name(ast.Name(node.name)) in hooks
-                        or any(called(one) == "on_event" for one in node.decorator_list)):
-                    starting.update(map(id, own))
                 at_start.update(_set_up(node.args, own))
             is_text = id(node) not in no_text and (
                 isinstance(node, (ast.Constant, ast.JoinedStr)) or is_joined(node))
             text = view.text(node) if is_text else None
             found = [_use(node, view), _method(node), _writes(node, view, for_logging),
                      _library(node, view), _duckdb_file(node, view)]
-            if any(_in_app_state(target, view) for target in _targets(node)):
-                starting.add(id(node.value))
-            if (isinstance(node, ast.Call) and view.library(node.func) in POOLS
-                    and (len(scopes) == 1 or id(node) in starting)):
+            if id(node) in pools:
                 found.append(POOL)
                 no_warning.add(id(node.func))
             if text and text.startswith("sqlite"):
@@ -226,12 +219,68 @@ def _hooks_in(node: ast.AST) -> list[ast.AST]:
     return []
 
 
-def _set_up_objects(code: Code) -> set[int]:
-    """The ids of what the `__init__` of an object holds that a module makes."""
-    return {id(node) for name in code.instances for one in code.family(name)
-            for function in one.node.body if getattr(function, "name", "") == "__init__"
-            and isinstance(function, ast.FunctionDef)
-            for node in own_nodes(function.body, stop=FUNCTIONS)}
+def _makes_app(nodes: list[ast.AST], view: _View) -> bool:
+    return any(isinstance(n, ast.Call) and view.name(n.func) in FASTAPI for n in nodes)
+
+
+def _kept_pools(code: Code, app: str) -> set[int]:
+    """The ids of the calls that make a pool which lives as long as the app: in a module,
+    while the app starts, for `app.state` or in a function whose result is kept; also in
+    the app's own functions that these call."""
+    if not any(_imports_pools(node) for source in code.sources for node in ast.walk(source.tree)):
+        return set()                         # `visit` takes longer
+    hooks, methods = _start_hooks(code), _methods(code)
+    pools, kept, names, bodies = set(), set(), {}, {}
+    todo: list[ast.AST] = []                 # what runs while the app starts
+    for source in code.sources:
+        for node, scopes in code.visit(source):
+            view = _View(code, source, scopes, app)
+            if isinstance(node, ast.Call):
+                names[id(node)] = view.name(node.func)
+                if view.library(node.func) in POOLS:
+                    pools.add(id(node))
+                if len(scopes) == 1:
+                    todo.append(node)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                own, name = list(own_nodes(node.body, stop=FUNCTIONS)), ast.Name(node.name)
+                bodies[methods.get(id(node)) or view.name(name)] = _without_closed(own)
+                if (view.name(name) in hooks or _makes_app(own, view)
+                        or any(called(one) == "on_event" for one in node.decorator_list)):
+                    todo += own
+                if any(view.library(getattr(one, "func", one)) in KEEPS_RESULT
+                       for one in node.decorator_list):
+                    kept.update(id(value) for value, _ in code.made(name, scopes))
+            elif any(_in_app_state(target, view) for target in _targets(node)):
+                todo += own_nodes([node.value], stop=FUNCTIONS)
+    while todo:
+        node = todo.pop()
+        kept.add(id(node))
+        name = names.get(id(node), "")
+        for one in (name, *(base.name for base in code.family(name))):
+            todo += bodies.pop(one, ())
+    return pools & kept
+
+
+def _imports_pools(node: ast.AST) -> bool:
+    name = node.module if isinstance(node, ast.ImportFrom) else getattr(node, "name", None)
+    return isinstance(node, (ast.ImportFrom, ast.alias)) and (name or "").startswith("concurrent")
+
+
+def _methods(code: Code) -> dict[int, str]:
+    """By the id of each: the name under which it is called. `Jobs()` calls `__init__`."""
+    return {id(part): one.name + ("" if part.name == "__init__" else f".().{part.name}")
+            for one in code.classes.values() for part in one.node.body
+            if isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+
+def _without_closed(own: list[ast.AST]) -> list[ast.AST]:
+    """The nodes of a function, but not what a `with` closes before the function ends. One
+    with a `yield` waits in between, for as long as the app runs."""
+    if any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in own):
+        return own
+    closed = {id(item.context_expr) for node in own if isinstance(node, (ast.With, ast.AsyncWith))
+              for item in node.items}
+    return [node for node in own if id(node) not in closed]
 
 
 def _is_use(node: ast.AST) -> bool:
