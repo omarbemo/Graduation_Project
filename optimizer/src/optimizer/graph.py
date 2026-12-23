@@ -126,6 +126,9 @@ def _check_data(state: State) -> State:
         return {"outcome": "needs_review", "problems": [item.unsupported]}
     if item.missing:
         return {"outcome": "insufficient_data", "problems": item.missing}
+    if item.kind == "function_app":     # Task 8 gives them their own steps
+        return {"outcome": "needs_review",
+                "problems": ["Function apps cannot be reviewed yet"]}
     return {}
 
 

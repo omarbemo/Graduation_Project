@@ -254,7 +254,7 @@ def test_a_resource_without_a_bill_uses_the_files_currency(write):
 
 
 @pytest.mark.parametrize("change, words", [
-    ({"type": "Microsoft.Web/sites"}, "virtual machines only"),
+    ({"type": "Microsoft.Web/sites"}, "virtual machines and Function apps"),
     ({"vmSize": "Standard_D2s_v3", "properties": {}}, "Standard_D2s_v3"),
     ({"vmSize": "Standard_D2s_v5"}, "disagree"),
     ({"vmSize": None, "properties": None}, "size"),

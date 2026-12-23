@@ -1,7 +1,7 @@
 """Made-up backend data and a scripted model for tests."""
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
-from optimizer.models import ReviewItem, VmLoad
+from optimizer.models import FunctionLoad, ReviewItem, VmLoad
 
 VM_ID = ("/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg"
          "/providers/Microsoft.Compute/virtualMachines/web-vm-01")
@@ -50,6 +50,46 @@ def vm(cpu=18, memory=26, network=None, cpu_avg=None, cpu_max=None,
         "user_facing": None,
         "load": VmLoad(cpu_p95=cpu, memory_p99=memory, network_p95_mbps=network,
                        cpu_avg=cpu_avg, cpu_max=cpu_max),
+        **changes,
+    }
+    return ReviewItem(**fields)
+
+
+APP_ID = VM_ID.replace("Compute/virtualMachines/web-vm-01", "Web/sites/orders-func")
+GB_HOUR = 3600 * 1_024_000          # execution units of 1 GB in use for a whole hour
+
+
+def function_metrics(count=1000, units=6 * GB_HOUR, memory=200 * 2**20):
+    """Hourly samples; the same figure as average and P95."""
+    return [metric("OnDemandFunctionExecutionCount", avg=count, p95=count),
+            metric("OnDemandFunctionExecutionUnits", avg=units, p95=units),
+            metric("MemoryWorkingSet", max=memory)]
+
+
+def function_payload(metrics=None, **changes) -> dict:
+    """One Flex Consumption app with 7 days of data. `changes` overwrite resource fields."""
+    resource = {
+        "id": "app-1", "azureResourceId": APP_ID, "name": "orders-func",
+        "type": "Microsoft.Web/sites", "kind": "functionapp,linux", "region": "eastus",
+        "properties": {"plan": "FlexConsumption", "instanceMemoryMB": 2048},
+        **changes,
+    }
+    entry = window(function_metrics() if metrics is None else metrics)
+    entry.update(resourceId="app-1", azureResourceId=APP_ID)
+    return {"resources": [resource], "metrics": [entry],
+            "costs": [{"azureResourceId": APP_ID, "monthlyCost": 100, "currency": "USD"}]}
+
+
+def function_app(gb_seconds=15_768_000, executions=0, busy_gb=6, memory=200,
+                 instance=2048, **changes) -> ReviewItem:
+    """A checked Flex app without a bill. `changes` overwrite item fields."""
+    fields = {
+        "id": "app-1", "name": "orders-func", "type": "Microsoft.Web/sites",
+        "kind": "function_app", "region": "eastus", "azure_resource_id": APP_ID,
+        "hours_of_data": 168, "instance_memory_mb": instance,
+        "function_load": FunctionLoad(executions_month=executions,
+                                      gb_seconds_month=gb_seconds,
+                                      busy_gb=busy_gb, memory_mb=memory),
         **changes,
     }
     return ReviewItem(**fields)

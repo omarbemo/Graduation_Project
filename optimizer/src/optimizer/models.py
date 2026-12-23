@@ -14,14 +14,23 @@ class VmLoad(BaseModel):
     cpu_max: float | None = None
 
 
+class FunctionLoad(BaseModel):
+    executions_month: float
+    gb_seconds_month: float
+    busy_gb: float                         # GB in use at once in the busy hour (P95)
+    memory_mb: float | None = None         # highest use of one instance
+
+
 class ReviewItem(BaseModel):
     """One resource from the backend, checked and ready for the next steps."""
     id: str
     name: str
     type: str
+    kind: Literal["vm", "function_app"] = "vm"
     region: str
     azure_resource_id: str
-    vm_size: str | None = None
+    vm_size: str | None = None             # None for a Function app
+    instance_memory_mb: int | None = None  # of a Function app
     windows: bool = False
     own_windows_license: bool = False      # such a VM is priced like Linux
     user_facing: bool | None = None        # None: unknown, treated as True
@@ -34,6 +43,7 @@ class ReviewItem(BaseModel):
     first_day: date | None = None          # of the window that was used
     last_day: date | None = None
     load: VmLoad | None = None
+    function_load: FunctionLoad | None = None
     missing: list[str] = []                # why the data is not enough
     unsupported: str | None = None         # why this version cannot review it
     notes: list[str] = []

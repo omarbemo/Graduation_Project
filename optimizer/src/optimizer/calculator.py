@@ -115,7 +115,7 @@ def _limits(item: ReviewItem, current: VmSize, target: VmSize) -> dict[str, floa
             for key, smaller in shrinks.items()}
 
 
-def _problems(expected: dict[str, float], limits: dict[str, float]) -> list[str]:
+def over_limits(expected: dict[str, float], limits: dict[str, float]) -> list[str]:
     return [f"{LABELS[key]} {value:.1f}% is above the {limits[key]}% limit"
             for key, value in expected.items() if value > limits[key]]
 
@@ -130,7 +130,7 @@ def _keep(item: ReviewItem, current: VmSize, price: float) -> Option:
         vcpus=current.vcpus, memory_gib=current.memory_gib,
         monthly_cost=round(cost, 2), saving=0,
         expected=expected, limits=limits, fits=True,
-        problems=_problems(expected, limits), assumptions=_cost_assumptions(item))
+        problems=over_limits(expected, limits), assumptions=_cost_assumptions(item))
 
 
 def _resize(item: ReviewItem, current: VmSize, target: VmSize,
@@ -143,7 +143,7 @@ def _resize(item: ReviewItem, current: VmSize, target: VmSize,
     cost = round(cost, 2)
     expected = _expected(item.load, current, target)
     limits = _limits(item, current, target)
-    problems = _problems(expected, limits)
+    problems = over_limits(expected, limits)
 
     assumptions = _cost_assumptions(item)
     if target.temp_disk != current.temp_disk:
@@ -186,7 +186,7 @@ def _move(item: ReviewItem, current: VmSize, keep: Option, scan: AppScan,
           prices: FunctionPrices, memory: int) -> Option:
     cheap, expensive = vm_load_cost(item.load.cpu_avg, item.load.cpu_max, current.vcpus,
                                     memory, prices)
-    problems = _findings(scan.blockers)
+    problems = finding_texts(scan.blockers)
     if expensive > keep.monthly_cost:
         problems.append("in the expensive case it costs more than today")
     used = current.memory_gib * item.load.memory_p99 / 100
@@ -204,10 +204,10 @@ def _move(item: ReviewItem, current: VmSize, keep: Option, scan: AppScan,
             "the free monthly amounts are shared by the whole subscription",
             f"the VM uses {used:.1f} GiB of memory in all; "
             f"whether the app fits in {memory} MB must be tested first",
-            *_findings(scan.warnings)])
+            *finding_texts(scan.warnings)])
 
 
-def _findings(findings: list[Finding]) -> list[str]:
+def finding_texts(findings: list[Finding]) -> list[str]:
     """What the code showed, each with its place. A large app can have hundreds."""
     texts = []
     for finding in findings[:MOST_FINDINGS]:

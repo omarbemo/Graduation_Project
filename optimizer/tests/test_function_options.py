@@ -1,0 +1,148 @@
+import pytest
+
+from builders import function_app
+from optimizer.function_options import function_options
+from optimizer.models import Finding
+from optimizer.prices import FunctionPrices, NoPrice
+
+PRICES = FunctionPrices(gb_second=0.000026, execution=0.0000004)
+HOURLY = {"Standard_D8as_v5": 0.344, "Standard_D8s_v5": 0.384, "Standard_E8s_v5": 0.504,
+          "Standard_D16as_v5": 0.5, "Standard_D4as_v5": 0.172}
+QUEUE = Finding(path="function_app.py", line=4, what="a queue trigger")
+
+
+def hourly(size, region, windows, currency):
+    assert not windows
+    if size not in HOURLY:
+        raise NoPrice(size)
+    return HOURLY[size]
+
+
+def options(item, triggers=()):
+    triggers = None if triggers is None else list(triggers)
+    return {o.id: o for o in function_options(item, hourly, PRICES, triggers)}
+
+
+def test_keep_is_the_list_price_without_a_bill():
+    keep = options(function_app())["keep"]
+    assert (keep.action, keep.target) == ("keep", "Flex Consumption, 2048 MB")
+    assert (keep.vcpus, keep.memory_gib, keep.saving) == (1, 2, 0)
+    assert keep.monthly_cost == 407.37
+    assert (keep.expected, keep.limits) == ({"memory": 9.8}, {"memory": 80})
+    assert keep.assumptions == ["list price of this load, not your bill"]
+    assert keep.fits and keep.problems == []
+
+
+def test_keep_uses_the_bill_and_counts_the_executions():
+    assert options(function_app(monthly_cost=99))["keep"].monthly_cost == 99
+    assert options(function_app(executions=1_250_000))["keep"].monthly_cost == 407.77
+
+
+def test_keep_without_a_memory_figure():
+    keep = options(function_app(memory=None))["keep"]
+    assert (keep.expected, keep.limits, keep.problems) == ({}, {}, [])
+
+
+def test_a_vm_that_carries_the_busy_load():
+    found = options(function_app())
+    vm = found["vm:Standard_D8as_v5"]
+    assert (vm.action, vm.target) == ("migrate", "Standard_D8as_v5")
+    assert (vm.vcpus, vm.memory_gib) == (8, 32)
+    assert (vm.monthly_cost, vm.saving, vm.best_saving) == (251.12, 156.25, None)
+    assert vm.expected == {"cpu": 37.5, "memory": 18.8}
+    assert vm.limits == {"cpu": 40, "memory": 60}
+    assert vm.fits and vm.problems == []
+    assert vm.assumptions == [
+        "list price for 730 hours, not your bill",
+        "the disk and IP address of a VM are not included",
+        "updates, monitoring and scaling become your job",
+        "the code must be changed by hand"]
+    # D4as has 75% CPU, above the limit; D16as costs 365.00, the dearest of those that fit.
+    assert [i for i in found if i.startswith("vm:")] == [
+        "vm:Standard_D8as_v5", "vm:Standard_D8s_v5", "vm:Standard_D16as_v5"]
+
+
+def test_the_limits_are_higher_when_no_user_waits():
+    vm = options(function_app(user_facing=False))["vm:Standard_D4as_v5"]
+    assert vm.expected["cpu"] == 75 and vm.limits == {"cpu": 80, "memory": 80}
+    assert vm.fits
+
+
+def test_no_vm_that_costs_more_than_today():
+    assert list(options(function_app(monthly_cost=200))) == ["keep", "memory:512"]
+
+
+def test_a_trigger_stops_the_vm_options():
+    vm = options(function_app(), [QUEUE])["vm:Standard_D8as_v5"]
+    assert not vm.fits
+    assert vm.problems == ["the code: a queue trigger (function_app.py, line 4)"]
+
+
+def test_without_the_code_the_vm_options_do_not_fit():
+    vm = options(function_app(), None)["vm:Standard_D8as_v5"]
+    assert not vm.fits
+    assert vm.problems == ["the code was not given, so its triggers are not known"]
+
+
+def test_smaller_memory_is_a_range():
+    small = options(function_app())["memory:512"]
+    assert (small.action, small.target) == ("modify", "Flex Consumption, 512 MB")
+    assert (small.vcpus, small.memory_gib) == (0.25, 0.5)
+    assert (small.expected, small.limits) == ({"memory": 39.1}, {"memory": 60})
+    assert small.fits
+    # Cheap: a quarter of the GB-seconds, less the free ones. 407.37 - 99.89.
+    assert (small.monthly_cost, small.saving, small.best_saving) == (407.37, 0, 307.48)
+
+
+def test_smaller_memory_scales_the_bill():
+    small = options(function_app(monthly_cost=100))["memory:512"]
+    assert (small.monthly_cost, small.saving, small.best_saving) == (100, 0, 75.48)
+
+
+def test_memory_that_does_not_fit_the_smaller_size():
+    small = options(function_app(memory=400))["memory:512"]
+    assert not small.fits
+    assert small.problems == ["memory 78.1% is above the 60% limit"]
+    assert options(function_app(memory=400, user_facing=False))["memory:512"].fits
+
+
+def test_unknown_memory_cannot_get_smaller():
+    small = options(function_app(memory=None))["memory:512"]
+    assert not small.fits and small.problems == ["the memory in use is not known"]
+    assert small.expected == {}
+
+
+def test_every_smaller_size_is_offered_but_only_the_next_larger_one():
+    assert [i for i in options(function_app(instance=4096)) if i.startswith("memory")] == [
+        "memory:512", "memory:2048"]
+    assert [i for i in options(function_app(instance=512, memory=500))
+            if i.startswith("memory")] == ["memory:2048"]
+
+
+def test_larger_memory_only_under_pressure():
+    assert "memory:4096" not in options(function_app(memory=1638))     # 80.0%
+    large = options(function_app(memory=1843))["memory:4096"]         # 90.0%
+    assert (large.action, large.expected, large.limits) == (
+        "modify", {"memory": 45}, {"memory": 80})
+    assert large.fits
+    # Expensive: runs as long as today with twice the memory.
+    assert (large.monthly_cost, large.saving, large.best_saving) == (817.34, -409.97, 0)
+
+
+def test_inside_the_free_amounts_only_keep_is_left():
+    item = function_app(gb_seconds=90_000, executions=200_000, busy_gb=0.1)
+    assert list(options(item)) == ["keep"]
+    assert options(item)["keep"].monthly_cost == 0
+
+
+def test_larger_memory_when_today_is_free():
+    large = options(function_app(gb_seconds=90_000, busy_gb=0.1, memory=1900))["memory:4096"]
+    assert (large.monthly_cost, large.saving) == (2.08, -2.08)
+
+
+def test_a_price_error_that_is_no_missing_price_is_not_hidden():
+    def broken(*args):
+        raise KeyError("a bug")
+
+    with pytest.raises(KeyError):
+        function_options(function_app(), broken, PRICES, [])

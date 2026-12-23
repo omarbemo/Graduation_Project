@@ -4,19 +4,20 @@ Figures that cannot be trusted count as missing, so that no later step can
 base advice on them.
 """
 import json
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from optimizer import function_inputs
+from optimizer.functions_cost import INSTANCE_CORES
 from optimizer.models import ReviewItem, VmLoad
+from optimizer.readings import MIN_SAMPLES, sample_interval
+from optimizer.readings import number as _number
+from optimizer.readings import same as _same
 from optimizer.sizes import VmSize, vm_sizes
 
 VM_TYPE = "Microsoft.Compute/virtualMachines"
 MIN_HOURS = 167      # 7 days, allowing for one late sample
-MIN_SAMPLES = 84     # half of the hourly samples in 7 days
 GIB = 2**30
-# How far apart Azure Monitor can take its samples, in seconds.
-INTERVALS = (60, 300, 900, 1800, 3600, 21600, 43200, 86400)
 
 
 def load_request(path: Path) -> list[ReviewItem]:
@@ -57,18 +58,6 @@ def _dict(value) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _same(a, b) -> bool:
-    """Azure ignores letter case in IDs, types and sizes."""
-    return isinstance(a, str) and isinstance(b, str) and a.lower() == b.lower()
-
-
-def _number(value, high: float = sys.float_info.max) -> float | None:
-    """The value if it is a usable figure from 0 to `high`. NaN fails both comparisons."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return value if 0 <= value <= high else None
-
-
 # --- the resource itself ---
 
 def _read_resource(resource: dict, folder: Path) -> ReviewItem:
@@ -83,13 +72,6 @@ def _read_resource(resource: dict, folder: Path) -> ReviewItem:
             raise ValueError(f"resource {who}: missing field '{field}'")
         fields[field] = value
 
-    properties = _dict(resource.get("properties"))
-    size = resource.get("vmSize")
-    hardware_size = _dict(properties.get("hardwareProfile")).get("vmSize")
-    size = size or hardware_size
-    size = size if isinstance(size, str) else None
-    size = next((known for known in vm_sizes() if _same(known, size)), size)
-    windows, own_license, notes = _read_os(properties)
     repo = resource.get("repoPath")
     user_facing = resource.get("userFacing")
     app_path = resource.get("appPath")
@@ -100,23 +82,43 @@ def _read_resource(resource: dict, folder: Path) -> ReviewItem:
         raise ValueError(f"resource {fields['name']}: functionsAuth must be "
                          "'function' or 'anonymous'")
 
+    function_app = function_inputs.is_function_app(resource)
     return ReviewItem(
         id=fields["id"], name=fields["name"], type=fields["type"],
         region=fields["region"],
         azure_resource_id=fields["azureResourceId"],
-        vm_size=size,
-        windows=windows, own_windows_license=own_license, notes=notes,
+        **(_function_fields(resource) if function_app else _vm_fields(resource)),
         user_facing=user_facing if isinstance(user_facing, bool) else None,
         repo_path=folder / repo if isinstance(repo, str) and repo else None,
         app_path=app_path if isinstance(app_path, str) and app_path else None,
         functions_auth=auth,
-        unsupported=_why_unsupported(resource, size, hardware_size),
         raw=resource)
+
+
+def _vm_fields(resource: dict) -> dict:
+    properties = _dict(resource.get("properties"))
+    size = resource.get("vmSize")
+    hardware_size = _dict(properties.get("hardwareProfile")).get("vmSize")
+    size = size or hardware_size
+    size = size if isinstance(size, str) else None
+    size = next((known for known in vm_sizes() if _same(known, size)), size)
+    windows, own_license, notes = _read_os(properties)
+    return {"vm_size": size, "windows": windows, "own_windows_license": own_license,
+            "notes": notes,
+            "unsupported": _why_unsupported(resource, size, hardware_size)}
+
+
+def _function_fields(resource: dict) -> dict:
+    memory = _number(_dict(resource.get("properties")).get("instanceMemoryMB"))
+    return {"kind": "function_app",
+            "instance_memory_mb": int(memory) if memory in INSTANCE_CORES else None,
+            "unsupported": function_inputs.why_unsupported(resource)}
 
 
 def _why_unsupported(resource: dict, size, hardware_size) -> str | None:
     if not _same(resource["type"], VM_TYPE):
-        return f"this version reviews virtual machines only, not {resource['type']}"
+        return ("this version reviews only virtual machines and Function apps, "
+                f"not {resource['type']}")
     if resource.get("deletedAt"):
         return "the resource has been deleted"
     if hardware_size and not _same(size, hardware_size):
@@ -223,7 +225,13 @@ def _check_metrics(item: ReviewItem, entries: list[dict]) -> None:
     found = {str(m.get("name")): _dict(m.get("statistics"))
              for m in (metrics if isinstance(metrics, list) else [])
              if isinstance(m, dict) and m.get("available") is not False}
+    if item.kind == "function_app":
+        function_inputs.read_load(item, found)
+    else:
+        _check_vm(item, found)
 
+
+def _check_vm(item: ReviewItem, found: dict) -> None:
     cpu_statistics = found.get("Percentage CPU", {})
     cpu = _number(cpu_statistics.get("p95"), 100)
     memory, memory_statistics = _memory_used(found, vm_sizes()[item.vm_size])
@@ -278,11 +286,7 @@ def _network_mbps(item: ReviewItem, found: dict) -> float | None:
         if samples < MIN_SAMPLES:
             why = f"only {samples:g} samples, at least {MIN_SAMPLES} needed"
         else:
-            # N samples span at least N - 1 intervals. Rounded down to a real interval:
-            # gaps in the data would otherwise give a longer one, and make the traffic
-            # look lower than it was.
-            apart = item.hours_of_data * 3600 / (samples - 1)
-            seconds = max((i for i in INTERVALS if i <= apart), default=None)
+            seconds = sample_interval(item.hours_of_data, samples)
             if seconds is None:
                 why = "samples are less than a minute apart"
             else:
