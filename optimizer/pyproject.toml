@@ -23,6 +23,10 @@ ollama = ["langchain-ollama"]
 dev = [
     "pytest",
     "pymupdf",
+    # Only to start our own example app and the one generated for it, in one test.
+    "azure-functions>=1.21,<2",       # the same range as a move writes
+    "fastapi",
+    "httpx",
 ]
 
 [tool.uv.sources]

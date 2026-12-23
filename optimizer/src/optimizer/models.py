@@ -118,6 +118,16 @@ class AppScan(BaseModel):
     settings: list[Setting] = []
 
 
+class Move(BaseModel):
+    """The files of a move to Azure Functions, and what has to be done with them."""
+    name: str                              # the Function app's, and the move's folder
+    root: str                              # AppScan.root
+    auth: str                              # ReviewItem.functions_auth
+    files: dict[str, str]                  # new text by path in the repository
+    configuration: dict                    # the settings, as the settings form reads them
+    plan: dict                             # the steps
+
+
 class CitedReason(BaseModel):
     """A reason whose quote was checked, with where the quote comes from."""
     text: str
