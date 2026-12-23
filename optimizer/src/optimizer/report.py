@@ -16,6 +16,7 @@ from reportlab.platypus import (CondPageBreak, KeepTogether, Paragraph, SimpleDo
                                 Spacer, Table, TableStyle)
 
 from optimizer.calculator import LABELS, STRICT, under_pressure
+from optimizer.code_scan import FAILED
 from optimizer.decision import printable
 from optimizer.inputs import VM_TYPE
 from optimizer.models import CHANGES, Option, ReviewResult, RunResult
@@ -414,8 +415,10 @@ def _option(result: ReviewResult, option: Option, currency: str, said: set[str],
         verb = f"Resize to {option.target}"
 
     problems = [printable(result.item, p) for p in option.problems]
-    code = [p for p in problems
-            if p.lower().startswith("the code") or re.fullmatch(r"and \d+ more", p)]
+    # Only what was found in the code, not why it could not be looked at.
+    code = [p for p in problems if p.startswith("the code: ") and p != f"the code: {FAILED}"]
+    if code:
+        code += [p for p in problems if re.fullmatch(r"and \d+ more", p)]
     if code and code in shown:
         first = problems.index(code[0])
         problems = [p for p in problems if p not in code]
@@ -523,8 +526,9 @@ def _code_not_checked(result: ReviewResult) -> list[str]:
     if result.outcome in CHANGES:
         return ["The code: related files were not looked for."]
     if result.options:
-        return ["The code: related files were not searched for, because that is only done "
-                "when a change is proposed."]
+        why = ("that is only done when a change is proposed" if result.chosen
+               else "no change was confirmed")
+        return [f"The code: related files were not searched for, because {why}."]
     return []
 
 

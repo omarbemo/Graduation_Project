@@ -259,6 +259,8 @@ def test_json_has_no_raw_payload(tmp_path):
 
 NOT_LOOKED = ("The code: related files were not searched for, because that is only done "
               "when a change is proposed.")
+NOT_CONFIRMED = ("The code: related files were not searched for, because no change was "
+                 "confirmed.")
 UNDECIDED = "The model gave no answer that passed the checks."
 
 
@@ -268,10 +270,11 @@ def undecided(item=None):
                         options=vm_options(item, hourly), problems=[UNDECIDED])
 
 
-@pytest.mark.parametrize("result", [kept(), undecided()], ids=["keep", "needs a person"])
-def test_code_that_was_not_searched_is_said(result, pdf_text):
+@pytest.mark.parametrize("result, said", [(kept(), NOT_LOOKED), (undecided(), NOT_CONFIRMED)],
+                         ids=["keep", "needs a person"])
+def test_code_that_was_not_searched_is_said(result, said, pdf_text):
     result.item.repo_path = Path("repo")
-    assert NOT_LOOKED in pdf_text(run_of(result))
+    assert said in pdf_text(run_of(result))
 
 
 def test_the_network_note_replaces_no_data(pdf_text):

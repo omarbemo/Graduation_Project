@@ -156,6 +156,9 @@ def test_code_that_changed_is_not_shown_as_confirmed(pdf_text):
     assert "the code changed since it was checked" in text
     assert "What was checked" not in text and "Nobody ran" not in text
     assert "a person has to check the code first" in text
+    assert ("The code: related files were not searched for, because no change was "
+            "confirmed.") in text
+    assert "only done when a change is proposed" not in text
 
 
 def test_the_warnings_are_listed_once_and_cut(pdf_text):
@@ -241,14 +244,19 @@ def test_a_move_that_costs_more_says_so(pdf_text):
     assert "in the expensive case it costs more than today" in text
 
 
-def test_a_check_that_failed_is_told_apart(pdf_text):
+@pytest.mark.parametrize("problem", [
+    "the code could not be checked: the model gave no answer (X)",
+    "the code: the code could not be checked because of a fault in the scan"],
+    ids=["model check", "scan"])
+def test_a_check_that_failed_is_not_shortened_to_a_finding(problem, pdf_text):
     result = kept_beside_a_move()
     for option in result.options:
         if option.id.startswith("functions:"):
             option.fits = False
-            option.problems = ["the code could not be checked: the model gave no answer (X)"]
+            option.problems = [problem]
     text = pdf_text(run_of(result))
-    only(text, "the code could not be checked: the model gave no answer (X)")
+    assert text.count(f"Problems: {problem}.") == 2
+    assert "same problems" not in text
 
 
 def test_the_subscription_in_a_path_or_setting_is_not_printed(pdf_text):
@@ -317,11 +325,21 @@ def test_a_move_to_a_vm_says_the_code_must_be_changed(pdf_text):
     assert BY_HAND not in pdf_text(run_of(app_result()))
 
 
-def test_a_vm_that_cannot_be_chosen_says_why_once(pdf_text):
-    text = pdf_text(run_of(app_result(item=function_app(busy_gb=1), triggers=None)))
-    only(text, "the code was not given, so its triggers are not known")
-    assert "no repository was given" not in text
-    assert "Move to a VM, Standard_" in text
+def test_every_vm_that_cannot_be_chosen_says_that_the_code_was_not_given(pdf_text):
+    result = app_result(item=function_app(busy_gb=1), triggers=None)
+    vms = [o for o in result.options if o.id.startswith("vm:")]
+    assert len(vms) > 1
+    text = pdf_text(run_of(result))
+    said = "Problems: the code was not given, so its triggers are not known."
+    assert text.count(said) == len(vms)
+    assert "same problems" not in text and "no repository was given" not in text
+
+
+def test_a_trigger_found_in_the_code_is_listed_once(pdf_text):
+    found = Finding(path="function_app.py", line=3, what="is started by a timer trigger")
+    text = pdf_text(run_of(app_result(item=function_app(busy_gb=1), triggers=[found])))
+    only(text, "the code: is started by a timer trigger (function_app.py, line 3)")
+    assert "the same problems in the code as above" in text
 
 
 def test_the_limits_of_a_function_app(pdf_text):
