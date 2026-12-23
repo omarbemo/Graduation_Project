@@ -50,7 +50,7 @@ uv run python -m optimizer docs
 Review the VMs of a file:
 
 ```bash
-uv run --extra nvidia python -m optimizer run examples/vms.json --out out --llm nvidia
+uv run --extra nvidia python -m optimizer run examples/resources.json --out out --llm nvidia
 ```
 
 This writes `out/report.pdf` (for people) and `out/results.json` (for the backend) and
@@ -69,7 +69,7 @@ It prints one line per VM and run, and one total per run. The PDF and JSON it le
 
 ## Input
 
-One JSON file. [`examples/vms.json`](examples/vms.json) is a full example.
+One JSON file. [`examples/resources.json`](examples/resources.json) is a full example.
 
 ```json
 {

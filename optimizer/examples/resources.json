@@ -1,0 +1,736 @@
+{
+  "resources": [
+    {
+      "id": "vm-1",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/web-vm-01",
+      "name": "web-vm-01",
+      "type": "Microsoft.Compute/virtualMachines",
+      "region": "eastus",
+      "resourceGroup": "prod-rg",
+      "vmSize": "Standard_D4s_v5",
+      "tags": {},
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "Standard_D4s_v5"
+        },
+        "storageProfile": {
+          "osDisk": {
+            "osType": "Linux"
+          }
+        }
+      },
+      "deletedAt": null,
+      "repoPath": "repos/web-app"
+    },
+    {
+      "id": "vm-2",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/shop-vm-02",
+      "name": "shop-vm-02",
+      "type": "Microsoft.Compute/virtualMachines",
+      "region": "eastus",
+      "resourceGroup": "prod-rg",
+      "vmSize": "Standard_D4as_v5",
+      "tags": {},
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "Standard_D4as_v5"
+        },
+        "storageProfile": {
+          "osDisk": {
+            "osType": "Linux"
+          }
+        }
+      },
+      "deletedAt": null
+    },
+    {
+      "id": "vm-3",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/api-vm-03",
+      "name": "api-vm-03",
+      "type": "Microsoft.Compute/virtualMachines",
+      "region": "eastus",
+      "resourceGroup": "prod-rg",
+      "vmSize": "Standard_D2s_v5",
+      "tags": {},
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "Standard_D2s_v5"
+        },
+        "storageProfile": {
+          "osDisk": {
+            "osType": "Linux"
+          }
+        }
+      },
+      "deletedAt": null
+    },
+    {
+      "id": "vm-4",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/orders-vm-04",
+      "name": "orders-vm-04",
+      "type": "Microsoft.Compute/virtualMachines",
+      "region": "eastus",
+      "resourceGroup": "prod-rg",
+      "vmSize": "Standard_D8s_v5",
+      "tags": {},
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "Standard_D8s_v5"
+        },
+        "storageProfile": {
+          "osDisk": {
+            "osType": "Linux"
+          }
+        }
+      },
+      "deletedAt": null,
+      "userFacing": false
+    },
+    {
+      "id": "vm-5",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/files-vm-05",
+      "name": "files-vm-05",
+      "type": "Microsoft.Compute/virtualMachines",
+      "region": "eastus",
+      "resourceGroup": "prod-rg",
+      "vmSize": "Standard_D4s_v5",
+      "tags": {},
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "Standard_D4s_v5"
+        },
+        "storageProfile": {
+          "osDisk": {
+            "osType": "Linux"
+          }
+        }
+      },
+      "deletedAt": null
+    },
+    {
+      "id": "vm-6",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/mail-vm-06",
+      "name": "mail-vm-06",
+      "type": "Microsoft.Compute/virtualMachines",
+      "region": "eastus",
+      "resourceGroup": "prod-rg",
+      "vmSize": "Standard_D4s_v5",
+      "tags": {
+        "env": "production"
+      },
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "Standard_D4s_v5"
+        },
+        "storageProfile": {
+          "osDisk": {
+            "osType": "Linux"
+          }
+        }
+      },
+      "deletedAt": null
+    },
+    {
+      "id": "vm-7",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/billing-vm-07",
+      "name": "billing-vm-07",
+      "type": "Microsoft.Compute/virtualMachines",
+      "region": "eastus",
+      "resourceGroup": "prod-rg",
+      "vmSize": "Standard_D4s_v5",
+      "tags": {
+        "purpose": "disaster-recovery-standby"
+      },
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "Standard_D4s_v5"
+        },
+        "storageProfile": {
+          "osDisk": {
+            "osType": "Linux"
+          }
+        }
+      },
+      "deletedAt": null
+    },
+    {
+      "id": "vm-8",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/hr-vm-08",
+      "name": "hr-vm-08",
+      "type": "Microsoft.Compute/virtualMachines",
+      "region": "eastus",
+      "resourceGroup": "prod-rg",
+      "vmSize": "Standard_D2s_v5",
+      "tags": {},
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "Standard_D2s_v5"
+        },
+        "storageProfile": {
+          "osDisk": {
+            "osType": "Linux"
+          }
+        }
+      },
+      "deletedAt": null
+    },
+    {
+      "id": "vm-9",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/docs-vm-09",
+      "name": "docs-vm-09",
+      "type": "Microsoft.Compute/virtualMachines",
+      "region": "eastus",
+      "resourceGroup": "prod-rg",
+      "vmSize": "Standard_D2s_v5",
+      "tags": {
+        "go-live": "2027-01-15"
+      },
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "Standard_D2s_v5"
+        },
+        "storageProfile": {
+          "osDisk": {
+            "osType": "Linux"
+          }
+        }
+      },
+      "deletedAt": null
+    },
+    {
+      "id": "vm-10",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/quotes-vm-10",
+      "name": "quotes-vm-10",
+      "type": "Microsoft.Compute/virtualMachines",
+      "region": "eastus",
+      "resourceGroup": "prod-rg",
+      "vmSize": "Standard_D2s_v5",
+      "tags": {
+        "traffic": "a few requests an hour"
+      },
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "Standard_D2s_v5"
+        },
+        "storageProfile": {
+          "osDisk": {
+            "osType": "Linux"
+          }
+        }
+      },
+      "deletedAt": null,
+      "repoPath": "repos/orders-app"
+    },
+    {
+      "id": "vm-11",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/stock-vm-11",
+      "name": "stock-vm-11",
+      "type": "Microsoft.Compute/virtualMachines",
+      "region": "eastus",
+      "resourceGroup": "prod-rg",
+      "vmSize": "Standard_D2s_v5",
+      "tags": {
+        "traffic": "a few requests an hour"
+      },
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "Standard_D2s_v5"
+        },
+        "storageProfile": {
+          "osDisk": {
+            "osType": "Linux"
+          }
+        }
+      },
+      "deletedAt": null,
+      "repoPath": "repos/stock-app"
+    },
+    {
+      "id": "fn-12",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Web/sites/forms-fn-12",
+      "name": "forms-fn-12",
+      "type": "Microsoft.Web/sites",
+      "kind": "functionapp,linux",
+      "region": "eastus",
+      "resourceGroup": "prod-rg",
+      "tags": {},
+      "properties": {
+        "plan": "FlexConsumption",
+        "instanceMemoryMB": 512
+      },
+      "deletedAt": null
+    },
+    {
+      "id": "fn-13",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Web/sites/images-fn-13",
+      "name": "images-fn-13",
+      "type": "Microsoft.Web/sites",
+      "kind": "functionapp,linux",
+      "region": "eastus",
+      "resourceGroup": "prod-rg",
+      "tags": {},
+      "properties": {
+        "plan": "FlexConsumption",
+        "instanceMemoryMB": 2048
+      },
+      "deletedAt": null,
+      "userFacing": false
+    },
+    {
+      "id": "fn-14",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Web/sites/search-fn-14",
+      "name": "search-fn-14",
+      "type": "Microsoft.Web/sites",
+      "kind": "functionapp,linux",
+      "region": "eastus",
+      "resourceGroup": "prod-rg",
+      "tags": {},
+      "properties": {
+        "plan": "FlexConsumption",
+        "instanceMemoryMB": 2048
+      },
+      "deletedAt": null,
+      "repoPath": "repos/search-app"
+    }
+  ],
+  "metrics": [
+    {
+      "resourceId": "vm-1",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/web-vm-01",
+      "window": {
+        "from": "2026-12-07T00:00:00.000Z",
+        "to": "2026-12-14T00:00:00.000Z"
+      },
+      "metrics": [
+        {
+          "name": "Percentage CPU",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "p95": 18
+          }
+        },
+        {
+          "name": "Available Memory Percentage",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "min": 74
+          }
+        }
+      ]
+    },
+    {
+      "resourceId": "vm-2",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/shop-vm-02",
+      "window": {
+        "from": "2026-12-07T00:00:00.000Z",
+        "to": "2026-12-14T00:00:00.000Z"
+      },
+      "metrics": [
+        {
+          "name": "Percentage CPU",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "p95": 35
+          }
+        },
+        {
+          "name": "Available Memory Percentage",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "min": 45
+          }
+        }
+      ]
+    },
+    {
+      "resourceId": "vm-3",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/api-vm-03",
+      "window": {
+        "from": "2026-12-07T00:00:00.000Z",
+        "to": "2026-12-14T00:00:00.000Z"
+      },
+      "metrics": [
+        {
+          "name": "Percentage CPU",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "p95": 85
+          }
+        },
+        {
+          "name": "Available Memory Percentage",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "min": 30
+          }
+        }
+      ]
+    },
+    {
+      "resourceId": "vm-4",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/orders-vm-04",
+      "window": {
+        "from": "2026-12-07T00:00:00.000Z",
+        "to": "2026-12-14T00:00:00.000Z"
+      },
+      "metrics": [
+        {
+          "name": "Percentage CPU",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "p95": 35
+          }
+        },
+        {
+          "name": "Available Memory Percentage",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "min": 65
+          }
+        }
+      ]
+    },
+    {
+      "resourceId": "vm-5",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/files-vm-05",
+      "window": {
+        "from": "2026-12-07T00:00:00.000Z",
+        "to": "2026-12-14T00:00:00.000Z"
+      },
+      "metrics": [
+        {
+          "name": "Percentage CPU",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "p95": 2
+          }
+        },
+        {
+          "name": "Available Memory Percentage",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "min": 90
+          }
+        }
+      ]
+    },
+    {
+      "resourceId": "vm-6",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/mail-vm-06",
+      "window": {
+        "from": "2026-12-07T00:00:00.000Z",
+        "to": "2026-12-07T03:00:00.000Z"
+      },
+      "metrics": [
+        {
+          "name": "Percentage CPU",
+          "available": true,
+          "statistics": {
+            "sampleCount": 3,
+            "p95": 30
+          }
+        }
+      ]
+    },
+    {
+      "resourceId": "vm-7",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/billing-vm-07",
+      "window": {
+        "from": "2026-12-07T00:00:00.000Z",
+        "to": "2026-12-14T00:00:00.000Z"
+      },
+      "metrics": [
+        {
+          "name": "Percentage CPU",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "p95": 2
+          }
+        },
+        {
+          "name": "Available Memory Percentage",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "min": 90
+          }
+        }
+      ]
+    },
+    {
+      "resourceId": "vm-8",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/hr-vm-08",
+      "window": {
+        "from": "2026-12-07T00:00:00.000Z",
+        "to": "2026-12-14T00:00:00.000Z"
+      },
+      "metrics": [
+        {
+          "name": "Percentage CPU",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "avg": 0.4,
+            "p95": 0.6,
+            "max": 0.9
+          }
+        },
+        {
+          "name": "Available Memory Percentage",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "min": 78
+          }
+        },
+        {
+          "name": "Network Out Total",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "p95": 3600000
+          }
+        }
+      ]
+    },
+    {
+      "resourceId": "vm-9",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/docs-vm-09",
+      "window": {
+        "from": "2026-12-07T00:00:00.000Z",
+        "to": "2026-12-14T00:00:00.000Z"
+      },
+      "metrics": [
+        {
+          "name": "Percentage CPU",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "avg": 0.4,
+            "p95": 0.6,
+            "max": 0.9
+          }
+        },
+        {
+          "name": "Available Memory Percentage",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "min": 78
+          }
+        },
+        {
+          "name": "Network Out Total",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "p95": 3600000
+          }
+        }
+      ]
+    },
+    {
+      "resourceId": "vm-10",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/quotes-vm-10",
+      "window": {
+        "from": "2026-12-07T00:00:00.000Z",
+        "to": "2026-12-14T00:00:00.000Z"
+      },
+      "metrics": [
+        {
+          "name": "Percentage CPU",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "avg": 2,
+            "p95": 4,
+            "max": 6
+          }
+        },
+        {
+          "name": "Available Memory Percentage",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "min": 80
+          }
+        },
+        {
+          "name": "Network Out Total",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "p95": 3600000
+          }
+        }
+      ]
+    },
+    {
+      "resourceId": "vm-11",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/stock-vm-11",
+      "window": {
+        "from": "2026-12-07T00:00:00.000Z",
+        "to": "2026-12-14T00:00:00.000Z"
+      },
+      "metrics": [
+        {
+          "name": "Percentage CPU",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "avg": 2,
+            "p95": 4,
+            "max": 6
+          }
+        },
+        {
+          "name": "Available Memory Percentage",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "min": 80
+          }
+        },
+        {
+          "name": "Network Out Total",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "p95": 3600000
+          }
+        }
+      ]
+    },
+    {
+      "resourceId": "fn-12",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Web/sites/forms-fn-12",
+      "window": {
+        "from": "2026-12-07T00:00:00.000Z",
+        "to": "2026-12-14T00:00:00.000Z"
+      },
+      "metrics": [
+        {
+          "name": "OnDemandFunctionExecutionCount",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "avg": 40,
+            "p95": 90
+          }
+        },
+        {
+          "name": "OnDemandFunctionExecutionUnits",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "avg": 20480000,
+            "p95": 46080000
+          }
+        },
+        {
+          "name": "MemoryWorkingSet",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "max": 188743680
+          }
+        }
+      ]
+    },
+    {
+      "resourceId": "fn-13",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Web/sites/images-fn-13",
+      "window": {
+        "from": "2026-12-07T00:00:00.000Z",
+        "to": "2026-12-14T00:00:00.000Z"
+      },
+      "metrics": [
+        {
+          "name": "OnDemandFunctionExecutionCount",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "avg": 400,
+            "p95": 900
+          }
+        },
+        {
+          "name": "OnDemandFunctionExecutionUnits",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "avg": 2048000000,
+            "p95": 4608000000
+          }
+        },
+        {
+          "name": "MemoryWorkingSet",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "max": 209715200
+          }
+        }
+      ]
+    },
+    {
+      "resourceId": "fn-14",
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Web/sites/search-fn-14",
+      "window": {
+        "from": "2026-12-07T00:00:00.000Z",
+        "to": "2026-12-14T00:00:00.000Z"
+      },
+      "metrics": [
+        {
+          "name": "OnDemandFunctionExecutionCount",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "avg": 21000,
+            "p95": 21600
+          }
+        },
+        {
+          "name": "OnDemandFunctionExecutionUnits",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "avg": 21504000000,
+            "p95": 22118400000
+          }
+        },
+        {
+          "name": "MemoryWorkingSet",
+          "available": true,
+          "statistics": {
+            "sampleCount": 168,
+            "max": 1468006400
+          }
+        }
+      ]
+    }
+  ],
+  "costs": [
+    {
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/web-vm-01",
+      "monthlyCost": 140.16,
+      "currency": "USD"
+    },
+    {
+      "azureResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/billing-vm-07",
+      "monthlyCost": 140.16,
+      "currency": "USD"
+    }
+  ]
+}

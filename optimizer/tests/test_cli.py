@@ -17,16 +17,19 @@ from code_samples import APP, repo      # noqa: F401 (`repo` is a fixture)
 from mini_rag.doc_index import Passage
 from optimizer.calculator import vm_options
 from optimizer.code_files import find_files
+from optimizer.code_scan import scan_app, scan_triggers
 from optimizer.decision import start_messages
+from optimizer.function_options import function_options
 from optimizer.inputs import load_request
 from optimizer.knowledge import load_sources
-from optimizer.models import Option
+from optimizer.models import CHANGES, Option
 from optimizer.moves import write_move
 from optimizer.prices import FunctionPrices, NoPrice
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 NAMES = ["web-vm-01", "shop-vm-02", "api-vm-03", "orders-vm-04", "files-vm-05",
-         "mail-vm-06", "billing-vm-07"]
+         "mail-vm-06", "billing-vm-07", "hr-vm-08", "docs-vm-09", "quotes-vm-10",
+         "stock-vm-11", "forms-fn-12", "images-fn-13", "search-fn-14"]
 SUBSCRIPTION = "00000000-0000-0000-0000-000000000000"
 PAGE = "---\ntitle: A page\nupdated_at: 2026-04-01T00:00:00Z\n---\n# A page\nText.\n"
 QUOTE = "P95 of CPU and Outbound Network utilization at 40% or lower"
@@ -38,6 +41,7 @@ KEEP = json.dumps({"final": {
     "reasons": [{"text": "Keep it.", "passage_id": PASSAGE.id, "quote": QUOTE}]}})
 # vCPUs decide the price, so that a smaller size is cheaper.
 PRICES = {"D2": .096, "D4": .192, "D8": .384}
+FUNCTION_PRICES = FunctionPrices(gb_second=0.000026, execution=0.0000004)
 
 
 def hourly(size, region, windows, currency):
@@ -83,7 +87,7 @@ class World:
 
     def function_prices(self, *args):
         self.priced.append(args)
-        return FunctionPrices(gb_second=0.000026, execution=0.0000004)
+        return FUNCTION_PRICES
 
     def have_pages(self):
         self.pages.mkdir(parents=True)
@@ -587,14 +591,14 @@ def copy_examples(world, monkeypatch) -> Path:
 
 
 def test_evaluate_prints_the_count_and_leaves_the_last_run(world, capsys):
-    world.llm = Scripted(responses=[KEEP] * 16)
+    world.llm = Scripted(responses=[KEEP] * 30)
     assert evaluate_command(world, "--runs", "2") == 0      # whatever the count
     shown = capsys.readouterr().out
-    assert "run 1 total: 3 of 7 matched, 8 calls" in shown
-    assert "run 2 total: 3 of 7 matched, 8 calls" in shown
+    assert "run 1 total: 6 of 14 matched, 15 calls" in shown
+    assert "run 2 total: 6 of 14 matched, 15 calls" in shown
     results = json.loads((world.tmp / "out" / "results.json").read_text())
     assert [r["item"]["name"] for r in results["results"]] == NAMES
-    assert [r["calls"] for r in results["results"]] == [1, 1, 3, 1, 1, 0, 1]
+    assert [r["calls"] for r in results["results"]] == [1, 1, 3, 1, 1, 0] + [1] * 8
     assert (world.tmp / "out" / "report.pdf").read_bytes().startswith(b"%PDF")
     assert SUBSCRIPTION not in shown and len(world.index.built) == 1
 
@@ -646,43 +650,81 @@ def test_evaluate_makes_the_checks_of_run(world, capsys, monkeypatch):
 # --- the examples ---
 
 def examples():
-    items = load_request(EXAMPLES / "vms.json")
+    items = load_request(EXAMPLES / "resources.json")
     expected = json.loads((EXAMPLES / "expected.json").read_text(encoding="utf-8"))
     return {item.name: item for item in items}, expected
 
 
-def test_every_example_has_an_expected_answer():
+def options_of(item) -> list[Option]:
+    """What the workflow offers for an example, without a model."""
+    if item.kind == "function_app":
+        triggers = scan_triggers(item.repo_path) if item.repo_path else None
+        return function_options(item, hourly, FUNCTION_PRICES, triggers)
+    scan = scan_app(item.repo_path, item.app_path) if item.repo_path else None
+    return vm_options(item, hourly, scan, FUNCTION_PRICES)
+
+
+def test_every_example_has_an_expected_answer_and_a_reason():
     items, expected = examples()
-    assert list(items) == NAMES and sorted(expected) == sorted(NAMES)
+    assert list(items) == NAMES and list(expected) == NAMES
+    assert all(answer["why"].endswith(".") for answer in expected.values())
 
 
 def test_no_example_name_hints_at_its_answer():
     """The name is sent to the model, which must decide from the data and documents."""
     items, _ = examples()
-    hints = {"standby", "idle", "batch", "new", "spare", "dr", "backup", "test"}
+    hints = {"standby", "idle", "batch", "new", "spare", "dr", "backup", "test", "unused",
+             "move", "small", "busy"}
     for name in items:
         assert not hints & set(name.lower().split("-")), name
 
 
-def test_the_examples_carry_the_figures_of_the_table():
+def test_the_vm_examples_carry_the_figures_of_the_table():
     items, _ = examples()
     figures = {name: (i.vm_size.removeprefix("Standard_"),
                       i.load and (i.load.cpu_p95, i.load.memory_p99),
-                      i.monthly_cost, i.user_facing, i.raw.get("tags", {}).get("purpose"))
-               for name, i in items.items()}
+                      i.monthly_cost, i.user_facing, i.raw["tags"])
+               for name, i in items.items() if i.kind == "vm"}
+    calls = {"traffic": "a few requests an hour"}
     assert figures == {
-        "web-vm-01": ("D4s_v5", (18, 26), 140.16, None, None),
-        "shop-vm-02": ("D4as_v5", (35, 55), None, None, None),
-        "api-vm-03": ("D2s_v5", (85, 70), None, None, None),
-        "orders-vm-04": ("D8s_v5", (35, 35), None, False, None),
-        "files-vm-05": ("D4s_v5", (2, 10), None, None, None),
-        "mail-vm-06": ("D4s_v5", None, None, None, None),
-        "billing-vm-07": ("D4s_v5", (2, 10), 140.16, None, "disaster-recovery-standby")}
+        "web-vm-01": ("D4s_v5", (18, 26), 140.16, None, {}),
+        "shop-vm-02": ("D4as_v5", (35, 55), None, None, {}),
+        "api-vm-03": ("D2s_v5", (85, 70), None, None, {}),
+        "orders-vm-04": ("D8s_v5", (35, 35), None, False, {}),
+        "files-vm-05": ("D4s_v5", (2, 10), None, None, {}),
+        "mail-vm-06": ("D4s_v5", None, None, None, {"env": "production"}),
+        "billing-vm-07": ("D4s_v5", (2, 10), 140.16, None,
+                          {"purpose": "disaster-recovery-standby"}),
+        "hr-vm-08": ("D2s_v5", (.6, 22), None, None, {}),
+        "docs-vm-09": ("D2s_v5", (.6, 22), None, None, {"go-live": "2027-01-15"}),
+        "quotes-vm-10": ("D2s_v5", (4, 20), None, None, calls),
+        "stock-vm-11": ("D2s_v5", (4, 20), None, None, calls)}
     assert items["mail-vm-06"].missing == [
         "3 hours of data, at least 7 days needed", "only 3 CPU samples, at least 84 needed",
         "no memory data"]
     assert not any(i.unsupported or i.notes or i.windows for i in items.values())
-    assert [name for name, i in items.items() if i.repo_path] == ["web-vm-01"]
+    assert {name: i.repo_path.name for name, i in items.items() if i.repo_path} == {
+        "web-vm-01": "web-app", "quotes-vm-10": "orders-app", "stock-vm-11": "stock-app",
+        "search-fn-14": "search-app"}
+
+
+@pytest.mark.parametrize("one, other", [
+    ("hr-vm-08", "docs-vm-09"), ("quotes-vm-10", "stock-vm-11")])
+def test_two_examples_with_the_same_load(one, other):
+    items, _ = examples()
+    assert items[one].load == items[other].load and items[one].load.cpu_max is not None
+
+
+def test_the_function_app_examples_carry_the_figures_of_the_table():
+    items, _ = examples()
+    figures = {name: (i.instance_memory_mb, i.function_load.memory_mb, i.user_facing,
+                      round(i.function_load.executions_month),
+                      round(i.function_load.gb_seconds_month), i.raw["tags"])
+               for name, i in items.items() if i.kind == "function_app"}
+    assert figures == {
+        "forms-fn-12": (512, 180, None, 29_200, 14_600, {}),
+        "images-fn-13": (2048, 200, False, 292_000, 1_460_000, {}),
+        "search-fn-14": (2048, 1400, None, 15_330_000, 15_330_000, {})}
 
 
 def test_the_expected_answers_are_those_of_the_table():
@@ -693,29 +735,54 @@ def test_the_expected_answers_are_those_of_the_table():
         "web-vm-01": ("modify", d2), "shop-vm-02": ("keep", None),
         "api-vm-03": ("modify", None), "orders-vm-04": ("modify", d4),
         "files-vm-05": ("modify", None), "mail-vm-06": ("insufficient_data", None),
-        "billing-vm-07": ("keep", None)}
+        "billing-vm-07": ("keep", None), "hr-vm-08": ("shutdown", None),
+        "docs-vm-09": (["keep", "modify"], None), "quotes-vm-10": ("migrate", None),
+        "stock-vm-11": (["keep", "modify"], None), "forms-fn-12": ("keep", None),
+        "images-fn-13": ("modify", ["memory:512"]), "search-fn-14": ("migrate", None)}
 
 
 def test_every_expected_change_can_be_chosen():
     items, expected = examples()
     for name, answer in expected.items():
-        if answer["outcome"] == "modify":
-            fitting = {o.id for o in vm_options(items[name], hourly)
-                       if o.action == "modify" and o.fits}
+        if answer["outcome"] in CHANGES:
+            fitting = {o.id for o in options_of(items[name])
+                       if o.action == answer["outcome"] and o.fits}
             assert fitting and set(answer["options"] or []) <= fitting, name
 
 
-def test_the_purpose_tag_reaches_the_model():
+def test_what_the_new_examples_leave_to_choose():
+    """Turning off is open to both quiet VMs, so only the tag can tell them apart. The
+    scheduler closes the move that is open to the other app."""
     items, _ = examples()
-    item = items["billing-vm-07"]
-    [_, request] = start_messages(item, vm_options(item, hourly), [PASSAGE])
-    assert '"purpose": "disaster-recovery-standby"' in request.content
+    fitting = {name: [o.id for o in options_of(item) if o.fits]
+               for name, item in items.items() if not item.missing}
+    assert "shutdown" in fitting["hr-vm-08"] and fitting["hr-vm-08"] == fitting["docs-vm-09"]
+    assert "functions:flex-512" in fitting["quotes-vm-10"]
+    assert fitting["forms-fn-12"] == ["keep"]
+    assert fitting["images-fn-13"] == ["keep", "memory:512"]
+    assert set(fitting["search-fn-14"]) == {"keep", "vm:Standard_D8s_v5", "vm:Standard_D8as_v5"}
+    moves = [o for o in options_of(items["stock-vm-11"]) if o.action == "migrate"]
+    assert moves and all("scheduler" in o.problems[0] and not o.fits for o in moves)
 
 
-def test_the_example_repository_is_found_by_the_locator():
+@pytest.mark.parametrize("name, tag", [
+    ("billing-vm-07", '"purpose": "disaster-recovery-standby"'),
+    ("docs-vm-09", '"go-live": "2027-01-15"'),
+    ("quotes-vm-10", '"traffic": "a few requests an hour"')])
+def test_the_tag_that_decides_reaches_the_model(name, tag):
+    items, _ = examples()
+    [_, request] = start_messages(items[name], options_of(items[name]), [PASSAGE])
+    assert tag in request.content
+
+
+@pytest.mark.parametrize("name, files", [
+    ("web-vm-01", {"infra/main.tf", ".github/workflows/deploy.yml"}),
+    ("stock-vm-11", {"infra/main.tf"}),
+    ("search-fn-14", {".github/workflows/deploy.yml"})])
+def test_the_files_of_an_example_are_found_by_the_locator(name, files):
     assert shutil.which("rg"), "the locator needs ripgrep"
     items, _ = examples()
-    found = find_files(items["web-vm-01"], "resize",
+    found = find_files(items[name], "resize",
                        FakeListChatModel(responses=['{"final": []}']))
     assert found.status == "found"
-    assert {"infra/main.tf", ".github/workflows/deploy.yml"} <= {f.path for f in found.files}
+    assert files <= {f.path for f in found.files}

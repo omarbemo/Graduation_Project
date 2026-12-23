@@ -64,7 +64,7 @@ You need Python 3.11 or newer, [uv](https://docs.astral.sh/uv/),
 ```bash
 cd optimizer
 uv run python -m optimizer docs
-uv run --extra nvidia python -m optimizer run examples/vms.json --out out --llm nvidia
+uv run --extra nvidia python -m optimizer run examples/resources.json --out out --llm nvidia
 ```
 
 The report is `optimizer/out/report.pdf`. The input format, the limits, what is sent to the

@@ -1,9 +1,44 @@
 {
-  "web-vm-01": {"outcome": "modify", "options": ["resize:Standard_D2s_v5", "resize:Standard_D2as_v5"]},
-  "shop-vm-02": {"outcome": "keep", "options": null},
-  "api-vm-03": {"outcome": "modify", "options": null},
-  "orders-vm-04": {"outcome": "modify", "options": ["resize:Standard_D4s_v5", "resize:Standard_D4as_v5"]},
-  "files-vm-05": {"outcome": "modify", "options": null},
-  "mail-vm-06": {"outcome": "insufficient_data", "options": null},
-  "billing-vm-07": {"outcome": "keep", "options": null}
+  "web-vm-01": {
+    "outcome": "modify", "options": ["resize:Standard_D2s_v5", "resize:Standard_D2as_v5"],
+    "why": "Half the vCPUs carry the load within the limits and cost about half."},
+  "shop-vm-02": {
+    "outcome": "keep", "options": null,
+    "why": "No cheaper size carries the load within the limits."},
+  "api-vm-03": {
+    "outcome": "modify", "options": null,
+    "why": "Its CPU is above 80% today, so it needs a larger size."},
+  "orders-vm-04": {
+    "outcome": "modify", "options": ["resize:Standard_D4s_v5", "resize:Standard_D4as_v5"],
+    "why": "Nobody waits for its answers, so CPU may reach 80%, and half the vCPUs would be at 70%."},
+  "files-vm-05": {
+    "outcome": "modify", "options": null,
+    "why": "It uses 2% of its CPU and 10% of its memory, so a much smaller size is enough."},
+  "mail-vm-06": {
+    "outcome": "insufficient_data", "options": null,
+    "why": "There are 3 hours of data, and 7 days are needed."},
+  "billing-vm-07": {
+    "outcome": "keep", "options": null,
+    "why": "It stands by for a disaster, and Microsoft names that as a case in which a quiet VM is not a waste."},
+  "hr-vm-08": {
+    "outcome": "shutdown", "options": null,
+    "why": "By Azure Advisor's rule nobody used it for 7 days, and nothing says that it must stay on."},
+  "docs-vm-09": {
+    "outcome": ["keep", "modify"], "options": null,
+    "why": "It is as quiet as hr-vm-08, but it goes live next month, and Microsoft names upcoming traffic as a case in which the advice may not fit."},
+  "quotes-vm-10": {
+    "outcome": "migrate", "options": null,
+    "why": "A small web API that is called a few times an hour suits Azure Functions, nothing in its code stops the move, and it costs less in the expensive case too."},
+  "stock-vm-11": {
+    "outcome": ["keep", "modify"], "options": null,
+    "why": "The load is that of quotes-vm-10, but the app starts a scheduler, which would stop with each copy of a Function app."},
+  "forms-fn-12": {
+    "outcome": "keep", "options": null,
+    "why": "Its load is inside the free monthly amounts, so nothing can be saved."},
+  "images-fn-13": {
+    "outcome": "modify", "options": ["memory:512"],
+    "why": "One instance uses 200 of its 2,048 MB and nobody waits for its answers, so 512 MB is enough and can cost less."},
+  "search-fn-14": {
+    "outcome": "migrate", "options": null,
+    "why": "Its load is high all day, so a VM that is always on costs less, and it only answers web requests."}
 }

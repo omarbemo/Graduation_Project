@@ -9,8 +9,11 @@ import pytest
 import optimizer.evaluate as evaluate
 from builders import FAILS, vm
 from optimizer.calculator import vm_options
+from optimizer.code_scan import scan_app, scan_triggers
+from optimizer.function_options import function_options
 from optimizer.inputs import load_request
 from optimizer.models import Option, ReviewResult, RunResult
+from optimizer.prices import FunctionPrices
 from test_graph import BAD, GOOD, KEEP, make
 
 
@@ -58,6 +61,13 @@ def test_no_options_allows_any_option():
 def test_a_wrong_outcome_is_not_matched_whatever_the_options():
     one = result("a", "keep", option("Standard_D4s_v5", action="keep"))
     assert scored(one, "modify") == (False, "keep")
+
+
+@pytest.mark.parametrize("outcome, matched", [
+    ("keep", True), ("modify", True), ("shutdown", False)])
+def test_one_of_several_outcomes_is_matched(outcome, matched):
+    one = result("a", outcome, option(action="keep" if outcome == "keep" else outcome))
+    assert scored(one, ["keep", "modify"])[0] == matched
 
 
 def test_an_outcome_without_a_choice():
@@ -145,12 +155,20 @@ def test_a_failed_call_is_counted():
 
 # --- what a rule without a model would get ---
 
+FUNCTIONS = FunctionPrices(gb_second=.000026, execution=.0000004)     # also written in
+
+
 def rule(item) -> ReviewResult:
     """"The cheapest option without problems, or keep". Code alone handles short data."""
-    if item.load is None:
+    if item.missing:
         return ReviewResult(item=item, outcome="insufficient_data")
-    options = vm_options(item, written_prices)
-    fitting = [o for o in options if o.action == "modify" and not o.problems]
+    if item.kind == "function_app":
+        triggers = scan_triggers(item.repo_path) if item.repo_path else None
+        options = function_options(item, written_prices, FUNCTIONS, triggers)
+    else:
+        scan = scan_app(item.repo_path, item.app_path) if item.repo_path else None
+        options = vm_options(item, written_prices, scan, FUNCTIONS)
+    fitting = [o for o in options if o.action != "keep" and not o.problems]
     chosen = min(fitting, key=lambda o: o.monthly_cost, default=options[0])
     return ReviewResult(item=item, outcome=chosen.action, options=options, chosen=chosen)
 
@@ -164,13 +182,13 @@ def written_prices(size, region, windows, currency):
     return per_two_vcpus[family] * vcpus / 2
 
 
-def test_a_rule_without_a_model_misses_only_the_standby_vm():
+def test_a_rule_without_a_model_misses_only_what_a_tag_explains():
     path, expected = evaluate.load_examples()
     found = load_request(path)
     evaluate.check_names(found, expected)
     rows = evaluate.score(run_of(*(rule(item) for item in found)), expected)
-    assert [name for name, matched, _ in rows if not matched] == ["billing-vm-07"]
-    assert len(rows) == 7
+    assert [name for name, matched, _ in rows if not matched] == ["billing-vm-07", "docs-vm-09"]
+    assert len(rows) == 14
 
 
 def test_missing_examples_are_reported(tmp_path, monkeypatch):
@@ -181,7 +199,7 @@ def test_missing_examples_are_reported(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("text", [None, "{", "[]"])
 def test_unusable_expected_answers_are_reported(tmp_path, monkeypatch, text):
-    (tmp_path / "vms.json").write_text(json.dumps({"resources": []}))
+    (tmp_path / "resources.json").write_text(json.dumps({"resources": []}))
     if text is not None:
         (tmp_path / "expected.json").write_text(text)
     monkeypatch.setattr(evaluate, "EXAMPLES", tmp_path)

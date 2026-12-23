@@ -1,4 +1,4 @@
-"""Reviews the example VMs and counts the decisions that match the expected ones.
+"""Reviews the example resources and counts the decisions that match the expected ones.
 
 One resource is reviewed at a time, so that each gets its own time and its line is
 printed before the next one starts.
@@ -16,7 +16,7 @@ EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 
 def load_examples() -> tuple[Path, dict]:
     """The path of the example input, and the expected answers by resource name."""
-    resources, answers = EXAMPLES / "vms.json", EXAMPLES / "expected.json"
+    resources, answers = EXAMPLES / "resources.json", EXAMPLES / "expected.json"
     if not resources.is_file():
         raise ValueError(f"there are no examples in {EXAMPLES}; `evaluate` works "
                          "only in a checkout of the repository")
@@ -47,8 +47,10 @@ def score(run: RunResult, expected: dict) -> list[tuple[str, bool, str]]:
     rows = []
     for result in run.results:
         answer = expected[result.item.name]
-        allowed = answer["options"]             # None: any option of the right outcome
-        matched = result.outcome == answer["outcome"] and (
+        outcomes = answer["outcome"]            # one, or a list when several are right
+        outcomes = [outcomes] if isinstance(outcomes, str) else outcomes
+        allowed = answer["options"]             # None: any option of a right outcome
+        matched = result.outcome in outcomes and (
             allowed is None or (result.chosen is not None and result.chosen.id in allowed))
         rows.append((result.item.name, matched, _happened(result)))
     return rows
