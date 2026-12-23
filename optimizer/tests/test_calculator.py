@@ -266,7 +266,17 @@ def found(count, line=7):
     return [Finding(path=f"app/{n}.py", line=line, what=f"problem {n}") for n in range(count)]
 
 
-def test_a_move_to_functions_has_the_expensive_case_as_its_cost():
+BUSY = "if it were as busy all month as at its highest CPU"
+LINUX = "today's VM runs Windows and this plan runs Linux, so the app must work on Linux"
+
+
+def at_once(most):
+    return ("the cost is worked out from CPU use only; requests that wait, for example for a "
+            "database, and many short requests cost more. It stays below today's cost only "
+            f"while on average at most {most} run at the same time, day and night")
+
+
+def test_a_move_to_functions_costs_what_its_highest_cpu_would_all_month():
     small, large = moves()
     assert [small.id, large.id] == MOVES
     assert small.target == "Azure Functions (Flex Consumption, 512 MB)"
@@ -282,12 +292,29 @@ def test_a_move_to_functions_has_the_expensive_case_as_its_cost():
 def test_a_move_says_what_its_figures_rest_on():
     small, large = moves()
     assert small.assumptions == [
-        "the cost depends on how often the app is called; the expensive case is shown first",
+        f"the cost depends on how often the app is called; the first figure is the cost {BUSY}",
+        at_once("4 requests"),
         "the free monthly amounts are shared by the whole subscription",
         "only this app was checked; whatever else runs on the VM is not known",
         "the VM uses 4.2 GiB of memory in all; whether the app fits in 512 MB must be "
         "tested first"]
     assert "fits in 2048 MB" in large.assumptions[-1]
+    assert at_once("1 request").replace("run at", "runs at") in large.assumptions
+
+
+def test_a_move_that_one_request_all_day_makes_dearer_says_so():
+    small, _ = moves(quiet(monthly_cost=30))
+    assert ("the cost is worked out from CPU use only; requests that wait, for example for a "
+            "database, and many short requests cost more. One request running all the time, day "
+            "and night, already costs more than today") in small.assumptions
+    assert not small.fits
+
+
+@pytest.mark.parametrize("changes, said", [
+    (dict(windows=True), True), (dict(windows=True, own_windows_license=True), True),
+    (dict(), False)])
+def test_a_move_from_windows_says_that_the_plan_runs_linux(changes, said):
+    assert [LINUX in option.assumptions for option in moves(quiet(**changes))] == [said] * 2
 
 
 def test_a_move_that_may_cost_more_does_not_fit():
@@ -295,7 +322,7 @@ def test_a_move_that_may_cost_more_does_not_fit():
     assert (small.monthly_cost, large.monthly_cost) == (173.38, 272.71)
     for option in (small, large):
         assert not option.fits
-        assert option.problems == ["in the expensive case it costs more than today"]
+        assert option.problems == [f"{BUSY}, it would cost more than today"]
 
 
 def test_moves_come_after_turning_off():
@@ -319,7 +346,7 @@ def test_only_five_blockers_are_named():
     small = moves(quiet(cpu_max=30), AppScan(blockers=found(120)))[0]
     assert len(small.problems) == 7
     assert small.problems[4:] == ["the code: problem 4 (app/4.py, line 7)", "and 115 more",
-                                  "in the expensive case it costs more than today"]
+                                  f"{BUSY}, it would cost more than today"]
 
 
 @pytest.mark.parametrize("count, last", [(5, "the code: problem 4 (app/4.py, line 7)"),
@@ -327,7 +354,7 @@ def test_only_five_blockers_are_named():
 def test_warnings_are_assumptions_and_do_not_block(count, last):
     small = moves(scan=CLEAR.model_copy(update={"warnings": found(count)}))[0]
     assert small.fits and small.assumptions[-1] == last
-    assert len(small.assumptions) == 4 + min(count, 6)
+    assert len(small.assumptions) == 5 + min(count, 6)
 
 
 @pytest.mark.parametrize("item, scan, prices", [

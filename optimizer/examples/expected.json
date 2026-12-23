@@ -28,7 +28,7 @@
     "why": "It is as quiet as hr-vm-08, but it goes live next month, and Microsoft names upcoming traffic as a case in which the advice may not fit."},
   "quotes-vm-10": {
     "outcome": "migrate", "options": null,
-    "why": "A small web API that is called a few times an hour suits Azure Functions, nothing in its code stops the move, and it costs less in the expensive case too."},
+    "why": "A small web API that is called a few times an hour suits Azure Functions, nothing in its code stops the move, and it would cost less even if it were as busy all month as at its highest CPU."},
   "stock-vm-11": {
     "outcome": ["keep", "modify"], "options": null,
     "why": "The load is that of quotes-vm-10, but the app starts a scheduler, which would stop with each copy of a Function app."},

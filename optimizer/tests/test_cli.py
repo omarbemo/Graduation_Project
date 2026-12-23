@@ -668,6 +668,7 @@ def test_every_example_has_an_expected_answer_and_a_reason():
     items, expected = examples()
     assert list(items) == NAMES and list(expected) == NAMES
     assert all(answer["why"].endswith(".") for answer in expected.values())
+    assert "expensive" not in expected["quotes-vm-10"]["why"]       # its cost has no upper limit
 
 
 def test_no_example_name_hints_at_its_answer():

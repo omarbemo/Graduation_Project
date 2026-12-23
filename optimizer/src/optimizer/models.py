@@ -66,7 +66,7 @@ class Option(BaseModel):
     memory_gib: int | float
     monthly_cost: float
     saving: float                          # negative when it costs more
-    best_saving: float | None = None       # the cheap case, only when the cost is a range
+    best_saving: float | None = None       # of the lower cost, only when it is a range
     expected: dict[str, float]             # percent: cpu, memory, network (if known)
     limits: dict[str, float]               # same keys
     fits: bool

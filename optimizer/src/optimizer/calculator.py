@@ -4,7 +4,7 @@ It never decides. Its figures are printed in the report as they are.
 """
 from collections.abc import Callable
 
-from optimizer.functions_cost import INSTANCE_CORES, vm_load_cost
+from optimizer.functions_cost import INSTANCE_CORES, most_at_once, vm_load_cost
 from optimizer.models import AppScan, Finding, Option, ReviewItem, VmLoad
 from optimizer.prices import HOURS_PER_MONTH, FunctionPrices, NoPrice
 from optimizer.sizes import VmSize, vm_sizes
@@ -14,6 +14,7 @@ HourlyPrice = Callable[[str, str, bool, str], float]   # size, region, windows, 
 PRESSURE = 80               # CPU or memory above this: the VM is too small now
 CEILING = 80                # no dimension may end up above this
 STRICT = {"cpu": 40, "memory": 60, "network": 40}      # shrinking what users wait for
+LINUX_ONLY = "today's VM runs Windows and this plan runs Linux, so the app must work on Linux"
 LABELS = {"cpu": "CPU", "memory": "memory", "network": "network"}
 # Sizes to consider, as multiples of the current vCPUs.
 SHRINK_OR_SAME = (0.25, 0.5, 1)
@@ -26,6 +27,9 @@ UNUSED_P95_CORES = 3          # CPU percent times vCPUs: 3 is 0.03 of one core b
 UNUSED_MAX_CORES = 2
 UNUSED_NETWORK = 0.02
 MOVE_MEMORY = (512, 2048)     # MB of the Function instances a VM's app is tried on
+# What the first figure of a move's cost stands for. It is no upper limit, so nothing may
+# call it the expensive case.
+AS_BUSY = "if it were as busy all month as at its highest CPU"
 MOST_FINDINGS = 5             # of the blockers or warnings named in one option
 
 
@@ -184,29 +188,43 @@ def _moves(item: ReviewItem, current: VmSize, keep: Option, scan: AppScan | None
 
 def _move(item: ReviewItem, current: VmSize, keep: Option, scan: AppScan,
           prices: FunctionPrices, memory: int) -> Option:
-    cheap, expensive = vm_load_cost(item.load.cpu_avg, item.load.cpu_max, current.vcpus,
-                                    memory, prices)
+    cheap, busy = vm_load_cost(item.load.cpu_avg, item.load.cpu_max, current.vcpus,
+                               memory, prices)
     problems = finding_texts(scan.blockers)
-    if expensive > keep.monthly_cost:
-        problems.append("in the expensive case it costs more than today")
+    if busy > keep.monthly_cost:
+        problems.append(f"{AS_BUSY}, it would cost more than today")
     used = current.memory_gib * item.load.memory_p99 / 100
     gib = memory / 1024
     return Option(
         id=f"functions:flex-{memory}", action="migrate",
         target=f"Azure Functions (Flex Consumption, {memory} MB)",
         vcpus=INSTANCE_CORES[memory], memory_gib=int(gib) if gib.is_integer() else gib,
-        monthly_cost=expensive, saving=round(keep.monthly_cost - expensive, 2),
+        monthly_cost=busy, saving=round(keep.monthly_cost - busy, 2),
         best_saving=round(keep.monthly_cost - cheap, 2),
         expected={}, limits={}, fits=not problems, problems=problems,
         assumptions=[
             *_cost_assumptions(item),
             "the cost depends on how often the app is called; "
-            "the expensive case is shown first",
+            f"the first figure is the cost {AS_BUSY}",
+            _not_counted(most_at_once(keep.monthly_cost, memory, prices)),
             "the free monthly amounts are shared by the whole subscription",
             "only this app was checked; whatever else runs on the VM is not known",
             f"the VM uses {used:.1f} GiB of memory in all; "
             f"whether the app fits in {memory} MB must be tested first",
+            *([LINUX_ONLY] if item.windows else []),
             *finding_texts(scan.warnings)])
+
+
+def _not_counted(most: int) -> str:
+    """Why the cost can still be higher, and up to where the move stays cheaper."""
+    said = ("the cost is worked out from CPU use only; requests that wait, for example for a "
+            "database, and many short requests cost more. ")
+    if not most:
+        return said + ("One request running all the time, day and night, already costs more "
+                       "than today")
+    requests = "1 request runs" if most == 1 else f"{most} requests run"
+    return said + (f"It stays below today's cost only while on average at most {requests} at "
+                   "the same time, day and night")
 
 
 def finding_texts(findings: list[Finding]) -> list[str]:

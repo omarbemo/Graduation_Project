@@ -15,7 +15,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import (CondPageBreak, KeepTogether, Paragraph, SimpleDocTemplate,
                                 Spacer, Table, TableStyle)
 
-from optimizer.calculator import LABELS, STRICT, under_pressure
+from optimizer.calculator import AS_BUSY, LABELS, STRICT, under_pressure
 from optimizer.code_scan import FAILED
 from optimizer.decision import printable
 from optimizer.inputs import VM_TYPE
@@ -189,9 +189,16 @@ def _overview(run: RunResult) -> list:
     # Not `_heading`: keeping it with the table would move a long one off page 1.
     story = [_p("Overview", 12, bold=True, spaceBefore=12, spaceAfter=3),
              _columns(rows, [212, 182, 108], long=True)]
-    if any(r.outcome in CHANGES and r.chosen and r.chosen.best_saving is not None
-           for r in run.results):
-        story.append(_p("Costs that depend on use are shown as the expensive case.", 9, GREY))
+    ranges = [r.chosen for r in run.results
+              if r.outcome in CHANGES and r.chosen and r.chosen.best_saving is not None]
+    moves = [option for option in ranges if _is_move(option)]
+    said = [f"For a move to Azure Functions, the change shown is that of the app {AS_BUSY}."
+            ] if moves else []
+    if len(ranges) > len(moves):
+        said.append(f"{'Other costs' if moves else 'Costs'} that depend on use are shown as the "
+                    "expensive case.")
+    if said:
+        story.append(_p(" ".join(said), 9, GREY))
     return story
 
 
@@ -205,8 +212,12 @@ def _keep_of(result: ReviewResult) -> Option | None:
 def _outcome(result: ReviewResult) -> str:
     if result.outcome != "migrate":
         return OUTCOMES[result.outcome]
-    to_functions = result.chosen.id.startswith("functions:")
-    return f"MOVE TO {'FUNCTIONS' if to_functions else 'A VM'}"
+    return f"MOVE TO {'FUNCTIONS' if _is_move(result.chosen) else 'A VM'}"
+
+
+def _is_move(option: Option) -> bool:
+    """From a VM to Azure Functions."""
+    return option.id.startswith("functions:")
 
 
 def _resource(result: ReviewResult, currency: str) -> list:
@@ -277,12 +288,11 @@ def _costs(result: ReviewResult, currency: str) -> list:
 
 def _when(option: Option) -> str:
     # A move costs less when the app is called less. Another memory size does not.
-    return "if the app is called little" if option.id.startswith("functions:") else (
-        "in the cheap case")
+    return "if the app is called little" if _is_move(option) else "in the cheap case"
 
 
 def _cost(option: Option, keep: Option, currency: str, per="") -> str:
-    """Both ends of a range, the expensive case first."""
+    """Both ends of a range, the higher one first."""
     cost = _money(option.monthly_cost, currency) + per
     if option.best_saving is None:
         return cost
@@ -292,15 +302,16 @@ def _cost(option: Option, keep: Option, currency: str, per="") -> str:
 
 def _saving(option: Option, currency: str, yearly=False) -> str:
     saving, best = option.saving, option.best_saving
+    worst = AS_BUSY if _is_move(option) else "in the expensive case"
     if best is not None and not saving and best > 0:
         return (f"saves up to {_money(best, currency)} a month {_when(option)}, and nothing "
-                "in the expensive case")
+                f"{worst}")
     said = _difference(saving, currency)
     if yearly and saving:
         said += f" ({_money(saving * 12, currency)} a year)"
     if best is None:
         return said
-    said += " in the expensive case"
+    said += f" {worst}"
     if saving > 0:
         return f"{said}, and up to {_money(best, currency)} a month {_when(option)}"
     if best > 0:
@@ -408,7 +419,7 @@ def _option(result: ReviewResult, option: Option, currency: str, said: set[str],
         verb = f"Keep {option.target}"
     elif option.action == "shutdown":
         verb = "Turn the VM off"
-    elif option.id.startswith("functions:"):
+    elif _is_move(option):
         verb = f"Move to {option.target}"
     elif option.id.startswith("vm:"):
         verb = f"Move to a VM, {option.target}"
@@ -431,7 +442,7 @@ def _option(result: ReviewResult, option: Option, currency: str, said: set[str],
 
     if problems:
         trouble = f"Problems: {'; '.join(problems)}."
-    elif not option.id.startswith("functions:"):
+    elif not _is_move(option):
         trouble = "Fits."
     elif not result.chosen:
         trouble = ("Nothing was found that rules it out, but a person has to check the code "
@@ -490,7 +501,7 @@ def _not_checked(result: ReviewResult) -> list:
         lines.append("The data has no average or highest CPU, so neither turning the VM off "
                      "nor a move to Azure Functions was considered.")
     elif (vm and result.scan and not under_pressure(item.load)
-          and not any(o.id.startswith("functions:") for o in result.options)):
+          and not any(_is_move(o) for o in result.options)):
         lines.append("There was no price for Azure Functions, so a move to it was not "
                      "considered.")
     if result.outcome == "modify" and item.kind == "vm":

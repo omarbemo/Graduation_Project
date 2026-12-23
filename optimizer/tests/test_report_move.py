@@ -21,6 +21,8 @@ ONLY_APP = "Only this app was checked. Whatever else runs on the VM is not known
 KEY = "Every caller needs a key, so today's users are refused until they have one"
 OPEN = "Anyone who knows the address can call the app, so it must check its users itself"
 RANGE = "Costs that depend on use are shown as the expensive case."
+BUSY = "if it were as busy all month as at its highest CPU"
+MOVE_RANGE = f"For a move to Azure Functions, the change shown is that of the app {BUSY}."
 NO_CPU = ("The data has no average or highest CPU, so neither turning the VM off nor a move "
           "to Azure Functions was considered.")
 NO_PRICE = "There was no price for Azure Functions, so a move to it was not considered."
@@ -105,14 +107,30 @@ def test_the_outcome_is_named(result, outcome, pdf_text):
     assert "MIGRATE" not in text
 
 
-def test_the_overview_says_that_a_range_shows_the_expensive_case(pdf_text):
-    result = moving()
+def test_the_overview_says_what_a_range_shows(pdf_text):
+    result, memory = moving(), app_result("memory:512")
     text = pdf_text(run_of(result))
-    only(text, RANGE)
-    assert f"saves ${result.chosen.saving:,.2f}" in text
-    assert RANGE not in pdf_text(run_of(off(), changed()))
+    only(text, MOVE_RANGE)
+    assert f"saves ${result.chosen.saving:,.2f}" in text and RANGE not in text
+    text = pdf_text(run_of(memory))
+    assert RANGE in text and MOVE_RANGE not in text
+    text = pdf_text(run_of(result, memory))
+    only(text, f"{MOVE_RANGE} Other costs that depend on use are shown as the expensive case.")
     # A range that was not chosen is not in the overview.
-    assert RANGE not in pdf_text(run_of(kept_beside_a_move()))
+    for run in (run_of(off(), changed()), run_of(kept_beside_a_move())):
+        text = pdf_text(run)
+        assert RANGE not in text and MOVE_RANGE not in text
+
+
+def test_a_move_from_a_vm_has_no_expensive_case(pdf_text):
+    """Its figures count CPU only, so neither of them is an upper limit."""
+    results = [moving(), kept_beside_a_move(app_scan(blockers=findings(2))),
+               kept(idle(), scan=app_scan(),
+                    options=vm_options(idle(), hourly, app_scan(), DEAR))]
+    text = pdf_text(run_of(*results))
+    assert "expensive case" not in text and text.count(BUSY) > 5
+    assert ("It stays below today's cost only while on average at most 4 requests run at the "
+            "same time, day and night") in text
 
 
 def kept_beside_a_move(scan=None, **fields):
@@ -133,9 +151,8 @@ def test_a_move_shows_both_ends_of_the_cost(pdf_text):
     assert cheap != chosen.monthly_cost
     text = pdf_text(run_of(result))
     assert f"${chosen.monthly_cost:,.2f}, or ${cheap:,.2f} if the app is called little" in text
-    assert (f"Saves ${chosen.saving:,.2f} a month (${chosen.saving * 12:,.2f} a year) in the "
-            f"expensive case, and up to ${chosen.best_saving:,.2f} a month if the app is "
-            "called little") in text
+    assert (f"Saves ${chosen.saving:,.2f} a month (${chosen.saving * 12:,.2f} a year) {BUSY}, "
+            f"and up to ${chosen.best_saving:,.2f} a month if the app is called little") in text
 
 
 def test_a_move_says_what_was_checked(pdf_text):
@@ -218,7 +235,9 @@ def test_a_move_without_a_change_of_cost_is_said_once(pdf_text):
     result = moving()
     text = pdf_text(run_of(result))
     only(text, "the free monthly amounts are shared by the whole subscription")
-    assert "Also assumes: the VM uses" in text
+    only(text, "the cost depends on how often the app is called")
+    # The other move can carry fewer requests, so it says its own number.
+    assert "Also assumes: the cost is worked out from CPU use only;" in text
     assert "Files that refer to this VM" in text
     assert "The code:" not in text
 
@@ -241,7 +260,7 @@ def test_a_blocked_move_shows_its_reason_once(pdf_text):
 def test_a_move_that_costs_more_says_so(pdf_text):
     text = pdf_text(run_of(kept(idle(), scan=app_scan(),
                                 options=vm_options(idle(), hourly, app_scan(), DEAR))))
-    assert "in the expensive case it costs more than today" in text
+    assert f"{BUSY}, it would cost more than today" in text
 
 
 @pytest.mark.parametrize("problem", [

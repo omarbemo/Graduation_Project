@@ -1,6 +1,7 @@
 import pytest
 
-from optimizer.functions_cost import monthly_cost, vm_load_cost
+from optimizer.functions_cost import (MONTH_SECONDS, monthly_cost, most_at_once,
+                                      vm_load_cost)
 from optimizer.prices import FunctionPrices
 
 PRICES = FunctionPrices(gb_second=0.000026, execution=0.0000004)
@@ -34,3 +35,20 @@ def test_a_float_error_does_not_add_an_instance():
 def test_the_cheap_case_is_never_the_dearer_one(memory_mb):
     cheap, expensive = vm_load_cost(10, 10, 4, memory_mb, PRICES)
     assert cheap <= expensive
+
+
+@pytest.mark.parametrize("today, memory_mb, most", [
+    (140.16, 512, 4),           # five instances all month cost 173.38
+    (140.16, 2048, 1),
+    (32.52, 512, 1),            # exactly the cost of one
+    (32.51, 512, 0),
+    (0, 512, 0),
+    (1_000_000, 512, 28396)])
+def test_how_many_requests_can_run_at_once_for_todays_cost(today, memory_mb, most):
+    """Each needs an instance of its own, which is what Azure does for Python over HTTP."""
+    def cost(instances):
+        seconds = instances * MONTH_SECONDS
+        return monthly_cost(seconds * memory_mb / 1024, seconds, PRICES)
+
+    assert most_at_once(today, memory_mb, PRICES) == most
+    assert cost(most) <= max(today, 0) < cost(most + 1)
