@@ -182,14 +182,14 @@ def _input(path: Path) -> list[ReviewItem]:
 
 
 def _output_folder(out: Path, items: list[ReviewItem]) -> None:
-    if any(_is_inside(out, item.repo_path) for item in items if item.repo_path):
-        raise CommandError(f"the --out folder {out} is inside a repository that is reviewed, "
-                           "and nothing may be added to that code; give another one")
-    moves = out / MOVES
-    if os.path.lexists(moves):
-        raise CommandError(f"{moves} is there already, probably from an earlier run, and the "
-                           "files of two runs must not mix; give another --out folder")
     try:
+        if any(_is_inside(out, item.repo_path) for item in items if item.repo_path):
+            raise CommandError(f"the --out folder {out} is inside a repository that is reviewed, "
+                               "and nothing may be added to that code; give another one")
+        moves = out / MOVES
+        if os.path.lexists(moves):
+            raise CommandError(f"{moves} is there already, probably from an earlier run, and the "
+                               "files of two runs must not mix; give another --out folder")
         out.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryFile(dir=out):       # an existing folder can be read-only
             pass

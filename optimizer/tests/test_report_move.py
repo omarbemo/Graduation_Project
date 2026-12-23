@@ -204,13 +204,24 @@ def test_who_can_open_the_app(pdf_text):
     assert OPEN in text and KEY not in text
 
 
+def test_turning_off_says_how_long_it_was_measured(pdf_text):
+    said = "Work that runs once a month may not show in them."
+    text = pdf_text(run_of(off(idle(repo_path=None, hours_of_data=180))))
+    only(text, f"The load was measured for 7.5 days. {said}")
+    assert text.index("The load was measured") < text.index("Stop the VM in the Azure portal")
+    assert said not in pdf_text(run_of(moving()))
+
+
 def test_the_steps_are_in_plain_words(pdf_text):
     text = pdf_text(run_of(moving()))
     assert not [name for name in STEPS if name in text]
     for part in ("1. Check that the repository still holds the code that was checked.",
                  "Create the Function app web-vm-01-func (512 MB, Flex Consumption) in eastus",
+                 "7. Give the app its settings. Passwords and keys are filled in from a secure "
+                 "store, never from this file.",
                  "12. Turn the VM off (stop and deallocate it).", "Needs approval."):
         assert part in text
+    assert "vault" not in text
     only(text, ONLY_APP)
     assert text.index("12. Turn the VM off") < text.index(ONLY_APP)
     assert "only this app was checked;" not in text

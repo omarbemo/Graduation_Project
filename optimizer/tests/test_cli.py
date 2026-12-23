@@ -363,6 +363,20 @@ def test_the_output_folder_cannot_be_made(world, capsys):
     assert "--out" in failed(world, capsys, world.run())
 
 
+@pytest.mark.parametrize("fields", [{}, {"repoPath": "code"}])
+def test_the_output_folder_is_in_one_that_may_not_be_opened(world, capsys, fields):
+    closed = world.tmp / "closed"
+    for folder in (closed, world.tmp / "code"):
+        folder.mkdir()
+    closed.chmod(0)
+    try:
+        path = world.input(vm_payload(**fields))
+        message = failed(world, capsys, world.run(path, "closed/deep/out"))
+    finally:
+        closed.chmod(0o700)
+    assert "cannot write to the --out folder" in message and "Permission denied" in message
+
+
 def test_the_moves_of_an_earlier_run_stop_a_run(world, capsys):
     old = world.tmp / "out" / "moves" / "web-vm-01-func" / "move.zip"
     old.parent.mkdir(parents=True)
@@ -655,7 +669,12 @@ def examples():
     return {item.name: item for item in items}, expected
 
 
-def options_of(item) -> list[Option]:
+def amd_cheaper(size, *args):
+    """As on the real price list: the same size with an AMD processor costs a little less."""
+    return hourly(size, *args) * (.9 if size.endswith("as_v5") else 1)
+
+
+def options_of(item, hourly=hourly) -> list[Option]:
     """What the workflow offers for an example, without a model."""
     if item.kind == "function_app":
         triggers = scan_triggers(item.repo_path) if item.repo_path else None
@@ -748,11 +767,19 @@ def test_the_expected_answers_are_those_of_the_table():
 
 def test_every_expected_change_can_be_chosen():
     items, expected = examples()
+    checked = []
     for name, answer in expected.items():
-        if answer["outcome"] in CHANGES:
-            fitting = {o.id for o in options_of(items[name])
-                       if o.action == answer["outcome"] and o.fits}
-            assert fitting and set(answer["options"] or []) <= fitting, name
+        outcomes = answer["outcome"]                # one, or a list when several are right
+        outcomes = [outcomes] if isinstance(outcomes, str) else outcomes
+        changes = [outcome for outcome in outcomes if outcome in CHANGES]
+        options = options_of(items[name], amd_cheaper) if changes else []
+        fitting = {change: {o.id for o in options if o.action == change and o.fits}
+                   for change in changes}
+        assert all(fitting.values()), name          # each of them, not only one of the list
+        assert set(answer["options"] or []) <= set().union(*fitting.values()), name
+        checked += [(name, change) for change in fitting]
+    assert {("docs-vm-09", "modify"), ("stock-vm-11", "modify")} <= set(checked)
+    assert len(checked) == 10
 
 
 def test_what_the_new_examples_leave_to_choose():

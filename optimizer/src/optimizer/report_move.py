@@ -7,7 +7,7 @@ from typing import NamedTuple
 
 from optimizer.calculator import finding_texts
 from optimizer.decision import printable
-from optimizer.models import Finding, ReviewResult
+from optimizer.models import Finding, ReviewItem, ReviewResult
 
 MOST_LISTED = 15                    # warnings or settings; results.json keeps them all
 
@@ -33,7 +33,8 @@ STEPS = {
                           "Consumption) in {region}. First check that the name is free, the "
                           "Python version is supported, and storage, identity and network "
                           "access are ready.",
-    "BIND_APP_SETTINGS": "Give the app its settings. Secret values come from the backend's vault.",
+    "BIND_APP_SETTINGS": "Give the app its settings. Passwords and keys are filled in from a "
+                         "secure store, never from this file.",
     "DEPLOY_APPROVED_APPLICATION": "Deploy the whole approved app. Azure builds it.",
     "VERIFY_PILOT": "Try the new app while the VM still serves users: its requests and "
                     "answers, who is let in, the services it calls, its speed, what it "
@@ -70,7 +71,7 @@ def change_blocks(result: ReviewResult) -> list[Block]:
     if not result.chosen:           # nothing was confirmed, whatever was looked at
         return []
     if result.chosen.action == "shutdown":
-        return _shutdown()
+        return _shutdown(result.item)
     if result.move:
         return _to_functions(result)
     if result.chosen.id.startswith("vm:"):
@@ -80,9 +81,11 @@ def change_blocks(result: ReviewResult) -> list[Block]:
     return []
 
 
-def _shutdown() -> list[Block]:
+def _shutdown(item: ReviewItem) -> list[Block]:
     return [
         Block("heading", "Turning it off"),
+        Block("text", f"The load was measured for {round(item.hours_of_data / 24, 1):g} days. "
+                      "Work that runs once a month may not show in them."),
         Block("text", "Stop the VM in the Azure portal, so that it is deallocated. Shutting it "
                       "down from inside the VM is not enough: Azure keeps charging for it."),
         Block("text", "The disks and IP addresses still cost money until they are deleted."),
