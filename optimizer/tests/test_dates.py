@@ -27,6 +27,7 @@ def test_a_date_that_can_be_read_two_ways():
 @pytest.mark.parametrize("text, days", [
     ("from 2026-12-07 to 2026-12-14", [7, 14]), ("7 to 14 December 2026", [7, 14]),
     ("7\u201314 December 2026", [7, 14]), ("between December 7 and 14, 2026", [7, 14]),
+    ("December 7 through 14, 2026", [7, 14]), ("7 through 14 December 2026", [7, 14]),
     ("from 7 December to 14 December 2026", [7, 14])])
 def test_both_ends_of_a_period(text, days):
     assert [day.day for found, _ in dates(text) for day in found] == days

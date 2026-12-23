@@ -9,7 +9,7 @@ YEAR = r"((?:19|20)\d\d)"
 MONTH = (r"\b((?i:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
          r"|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))\b\.?")
 ONE_DAY = r"(\d{1,2})(?:st|nd|rd|th)?"
-DAYS = rf"{ONE_DAY}(?:\s*(?:[-\u2013\u2014]|to|until|and)\s*{ONE_DAY})?"         # 7 to 14
+DAYS = rf"{ONE_DAY}(?:\s*(?:[-\u2013\u2014]|to|through|until|and)\s*{ONE_DAY})?"         # 7 to 14
 END = r"(?!\w|\.\d)"
 IN_WORDS = [
     re.compile(rf"(?<![\w.]){DAYS}(?:\s+of)?[\s-]+{MONTH}(?:,?[\s-]+{YEAR})?{END}"),
