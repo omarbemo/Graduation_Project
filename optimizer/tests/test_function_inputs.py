@@ -42,12 +42,36 @@ def test_the_monthly_figures_use_the_average_and_busy_gb_the_p95(read):
         7300, 2_628_000, 3)
 
 
-def test_gaps_in_the_data_do_not_make_the_load_smaller(read):
-    metrics = [metric("OnDemandFunctionExecutionCount", samples=100, avg=10, p95=10),
-               metric("OnDemandFunctionExecutionUnits", samples=100, avg=GB_HOUR,
-                      p95=GB_HOUR)]
-    load = read(function_payload(metrics)).function_load
-    assert (load.executions_month, load.busy_gb) == (7300, 1)
+def hourly_totals(samples):
+    return [metric("OnDemandFunctionExecutionCount", samples=samples, avg=1000, p95=1000),
+            metric("OnDemandFunctionExecutionUnits", samples=samples, avg=6 * GB_HOUR,
+                   p95=6 * GB_HOUR)]
+
+
+GAPS = "some hours have no figures, so the monthly load may be higher than shown"
+
+
+def test_the_monthly_load_is_only_what_was_measured(read):
+    app = read(function_payload(hourly_totals(120)))
+    load = app.function_load
+    assert load.executions_month == pytest.approx(730_000 * 120 / 168)
+    assert load.gb_seconds_month == pytest.approx(15_768_000 * 120 / 168)
+    assert load.busy_gb == 6                    # the shorter interval is the safe side
+    assert GAPS in app.notes and app.notes.count(GAPS) == 1
+
+
+def test_one_sample_more_than_the_window_does_not_double_the_load(read):
+    payload = function_payload(hourly_totals(169))
+    payload["metrics"][0]["window"]["to"] = "2026-12-07T23:00:00Z"      # 167 hours
+    load = read(payload).function_load
+    assert load.executions_month == pytest.approx(730_000 * 169 / 167)
+    assert load.gb_seconds_month == pytest.approx(15_768_000 * 169 / 167)
+
+
+@pytest.mark.parametrize("samples, noted", [(168, False), (160, False), (159, True)])
+def test_a_note_when_more_than_5_percent_of_the_samples_are_missing(read, samples, noted):
+    metrics = [*hourly_totals(samples), metric("MemoryWorkingSet", max=200 * 2**20)]
+    assert read(function_payload(metrics)).notes == ([GAPS] if noted else [])
 
 
 @pytest.mark.parametrize("type_, kind, expected", [

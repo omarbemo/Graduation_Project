@@ -1,6 +1,7 @@
 """A Function app's settings and metrics, checked like those of a VM."""
-from optimizer.functions_cost import INSTANCE_CORES, MONTH_SECONDS
+from optimizer.functions_cost import INSTANCE_CORES
 from optimizer.models import FunctionLoad, ReviewItem
+from optimizer.prices import HOURS_PER_MONTH
 from optimizer.readings import MIN_SAMPLES, number, same, sample_interval
 
 SITE_TYPE = "Microsoft.Web/sites"
@@ -15,6 +16,8 @@ PLATFORM_MB = 272           # what the platform uses on top of the instance memo
 TOTALS = (("execution count", "OnDemandFunctionExecutionCount"),
           ("execution units", "OnDemandFunctionExecutionUnits"))
 MIB = 2**20
+MOST_SHORT = 0.05           # of the samples expected, before a note says some are missing
+GAPS = "some hours have no figures, so the monthly load may be higher than shown"
 
 
 def is_function_app(resource: dict) -> bool:
@@ -51,17 +54,25 @@ def read_load(item: ReviewItem, found: dict) -> None:
     totals = [_total(item, label, found.get(name, {})) for label, name in TOTALS]
     if item.missing:
         return
-    (count, _, count_seconds), (units, busy_units, units_seconds) = totals
+    (count, _, count_samples, _), (units, busy_units, units_samples, seconds) = totals
+    if any(samples < item.hours_of_data * 3600 / apart * (1 - MOST_SHORT)
+           for _, _, samples, apart in totals):
+        item.notes.append(GAPS)
+    # What was measured, spread over a month: a missing sample can then only make
+    # the load smaller, and with it what a change seems to save.
+    # Multiplied by the month last, so that whole figures stay whole.
+    hours = item.hours_of_data
     item.function_load = FunctionLoad(
-        executions_month=count * MONTH_SECONDS / count_seconds,
-        gb_seconds_month=units / UNITS_PER_GB_SECOND * MONTH_SECONDS / units_seconds,
-        busy_gb=busy_units / UNITS_PER_GB_SECOND / units_seconds,
+        executions_month=count * count_samples / hours * HOURS_PER_MONTH,
+        gb_seconds_month=(units / UNITS_PER_GB_SECOND * units_samples
+                          / hours * HOURS_PER_MONTH),
+        busy_gb=busy_units / UNITS_PER_GB_SECOND / seconds,
         memory_mb=_memory_mb(item, found.get("MemoryWorkingSet", {})))
 
 
 def _total(item: ReviewItem, label: str,
-           statistics: dict) -> tuple[float, float, int] | None:
-    """Average and busy total of one sample, and the seconds it covers."""
+           statistics: dict) -> tuple[float, float, float, int] | None:
+    """Average and busy total of one sample, how many there are and the seconds of one."""
     # A month of samples must still be a finite figure.
     high = 1e300
     average = number(statistics.get("avg"), high)
@@ -75,7 +86,7 @@ def _total(item: ReviewItem, label: str,
     else:
         seconds = sample_interval(item.hours_of_data, samples)
         if seconds:
-            return average, busy, seconds
+            return average, busy, samples, seconds
         item.missing.append(f"{label} samples are less than a minute apart")
     return None
 

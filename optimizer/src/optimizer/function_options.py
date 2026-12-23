@@ -54,21 +54,23 @@ def _memory(item: ReviewItem, size: int, keep: Option, today: float,
             prices: FunctionPrices) -> Option | None:
     """The same load on another instance size. None when it could save nothing."""
     listed = _list_price(item, size, prices)
-    # The bill carries the owner's discounts, so scale that. A list price of 0 has
-    # no ratio; then only what goes beyond the free amounts is added.
-    same_duration = round(keep.monthly_cost * listed / today if today
-                          else keep.monthly_cost + listed, 2)
-    smaller = size < item.instance_memory_mb
-    if smaller and (not today or same_duration >= keep.monthly_cost):
-        return None
-    if smaller:
+    if size < item.instance_memory_mb:
+        if not today:
+            return None
+        # The bill carries the owner's discounts, so scale that.
+        cheap = round(keep.monthly_cost * listed / today, 2)
+        if cheap >= keep.monthly_cost:
+            return None
         # With as much less CPU, a run can take as much longer: then nothing is saved.
-        expensive, cheap = keep.monthly_cost, same_duration
+        expensive = keep.monthly_cost
         strict = item.user_facing is not False      # unknown counts as user-facing
         limit = STRICT["memory"] if strict else CEILING
     else:
-        # A larger size may finish sooner, but that is not sure.
-        expensive, cheap = same_duration, keep.monthly_cost
+        # A larger size may finish sooner, but that is not sure. Added, not scaled: both
+        # list prices are what is left after the free amounts, so near those the ratio
+        # between them has no limit.
+        expensive = round(keep.monthly_cost + listed - today, 2)
+        cheap = keep.monthly_cost
         limit = CEILING
     best = round(keep.monthly_cost - cheap, 2) if cheap != expensive else None
     return _flex(item, size, id=f"memory:{size}", action="modify", limit=limit,
@@ -109,7 +111,7 @@ def _vms(item: ReviewItem, keep: Option, hourly: HourlyPrice,
     else:
         blockers = finding_texts(triggers)
     # Added after the choice of sizes: the reader still sees what a move would cost.
-    return [o.model_copy(update={"problems": blockers, "fits": not blockers})
+    return [o.model_copy(update={"problems": list(blockers), "fits": not blockers})
             for o in found[:MOST_VMS]]
 
 

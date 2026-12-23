@@ -57,7 +57,8 @@ def test_a_vm_that_carries_the_busy_load():
         "the disk and IP address of a VM are not included",
         "updates, monitoring and scaling become your job",
         "the code must be changed by hand"]
-    # D4as has 75% CPU, above the limit; D16as costs 365.00, the dearest of those that fit.
+    # D4as has 75% CPU, above the limit. E8s also fits, but at 367.92 it is the dearest
+    # of the four that do, so the cap of three drops it.
     assert [i for i in found if i.startswith("vm:")] == [
         "vm:Standard_D8as_v5", "vm:Standard_D8s_v5", "vm:Standard_D16as_v5"]
 
@@ -138,6 +139,20 @@ def test_inside_the_free_amounts_only_keep_is_left():
 def test_larger_memory_when_today_is_free():
     large = options(function_app(gb_seconds=90_000, busy_gb=0.1, memory=1900))["memory:4096"]
     assert (large.monthly_cost, large.saving) == (2.08, -2.08)
+
+
+@pytest.mark.parametrize("gb_seconds, cost", [
+    (90_000, 7.08), (100_500, 7.62), (101_000, 7.62)])
+def test_larger_memory_near_the_free_amounts_adds_only_the_extra(gb_seconds, cost):
+    item = function_app(gb_seconds=gb_seconds, busy_gb=0.1, memory=1900, monthly_cost=5)
+    assert options(item)["memory:4096"].monthly_cost == cost
+
+
+def test_each_vm_option_has_its_own_problems():
+    vms = [o for i, o in options(function_app(), [QUEUE]).items() if i.startswith("vm:")]
+    assert len(vms) == 3
+    vms[0].problems.append("only this one")
+    assert all(len(o.problems) == 1 for o in vms[1:])
 
 
 def test_a_price_error_that_is_no_missing_price_is_not_hidden():
