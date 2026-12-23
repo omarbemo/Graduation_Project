@@ -485,7 +485,13 @@ For user-facing workloads, Advisor looks for:
 - P99 of memory `utilization` at 60%&nbsp;or lower."""
 
 PRICES_OF_FUNCTIONS = FunctionPrices(gb_second=.000016, execution=.0000002)
-SHUTDOWN = "Turning a resource off stops it for everyone."
+SHUTDOWN = "Shutdown is offered because"
+SHUTDOWN_TEXT = """
+- Shutdown is offered because, by Microsoft's rule, nobody used this resource on the measured
+  days. Turning it off stops it for everyone, so first compare each exception in the passages
+  with the tags and notes of this resource. If one may apply, do not choose shutdown. If none
+  applies, choose shutdown before every other option.
+"""
 MOVE = "A move changes how the app runs."
 RANGE = "Some costs are a range. The first figure is the expensive case."
 BUSY = "if it were as busy all month as at its highest CPU"
@@ -539,7 +545,7 @@ def test_an_unused_vm_is_offered_to_be_turned_off():
         "You advise whether one Azure virtual machine should be kept as it is, resized "
         "or turned off.\n")
     text = prompt(item, choices)
-    assert SHUTDOWN in text and MOVE not in text and RANGE not in text
+    assert SHUTDOWN_TEXT in text and MOVE not in text and RANGE not in text
     assert "CPU average: 0.2%\nCPU highest: 0.5%\n" in text
     assert "Code:" not in text
     # It has no load after the change, so no empty line about one.

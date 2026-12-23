@@ -68,8 +68,10 @@ ONLY_REQUESTS = ("Code: an automatic check found only functions that are started
                  "(HTTP triggers)")
 
 # Each is said only when such a change is offered.
-SHUTDOWN_RULE = """- Turning a resource off stops it for everyone. Choose shutdown only after
-  comparing each exception in the passages with the tags and notes of this resource.
+SHUTDOWN_RULE = """- Shutdown is offered because, by Microsoft's rule, nobody used this resource on the measured
+  days. Turning it off stops it for everyone, so first compare each exception in the passages
+  with the tags and notes of this resource. If one may apply, do not choose shutdown. If none
+  applies, choose shutdown before every other option.
 """
 MOVE_RULE = """- A move changes how the app runs. Choose it only if a passage says that this
   kind of work suits the target.
