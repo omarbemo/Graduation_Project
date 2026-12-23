@@ -32,8 +32,10 @@ That file is ignored by git. Never put a key in the repository or on the command
 
 The commands below use `nvidia`. For another one, write its name after `--llm` and after `--extra`,
 which installs the package for it. `--model <name>` picks another model than the default. The
-measurement below used `nvidia` with its default. `groq` and `ollama` have not been tried with this
-command.
+measurement below used `nvidia` with its default. `ollama` has not been tried with this command.
+
+NVIDIA's model is a test model: for production, GLM or a frontier model (one of the strongest models
+that exist) will be connected.
 
 ## Commands
 
@@ -73,7 +75,7 @@ them. After that the call counts as failed.
 
 **Calls for one resource.** A decision takes at most 3 calls. Reading the code before a move takes
 at most 2. If the move is then ruled out, there is one more decision with at most 3 calls. The
-file search has its own limit of 25 steps.
+file search has its own limit of 25 steps, or 15 when the resource's name is in no file.
 
 ## What the program writes
 
@@ -183,7 +185,7 @@ resources.
       "type": "Microsoft.Web/sites",
       "kind": "functionapp,linux",
       "region": "eastus",
-      "properties": {"plan": "FlexConsumption", "instanceMemoryMB": 2048},
+      "properties": {"plan": "FlexConsumption", "instanceMemoryMB": 2048, "alwaysReady": []},
       "tags": {},
       "userFacing": true,
       "repoPath": "repos/search-app"
@@ -204,7 +206,7 @@ resources.
       "window": {"from": "2026-12-07T00:00:00.000Z", "to": "2026-12-14T00:00:00.000Z"},
       "metrics": [
         {"name": "OnDemandFunctionExecutionCount", "statistics": {"sampleCount": 168, "avg": 21000, "p95": 21600}},
-        {"name": "OnDemandFunctionExecutionUnits", "statistics": {"sampleCount": 168, "avg": 21504000000, "p95": 22118400000}},
+        {"name": "OnDemandFunctionExecutionUnits", "statistics": {"sampleCount": 168, "avg": 21504000000, "p95": 22118400000, "max": 22500000000}},
         {"name": "MemoryWorkingSet", "statistics": {"sampleCount": 168, "max": 1468006400}}
       ]
     }
@@ -262,12 +264,26 @@ The `type` is `Microsoft.Web/sites`. All three fields are needed. Without one of
 Other plans are not supported. The older Consumption plan bills by observed memory, so its CPU use
 cannot be worked out.
 
+**Apps with always-ready instances are not supported either.** Azure keeps these instances running all
+day and bills them at other prices. If there are none, say so with an empty list: `"alwaysReady": []` in
+`properties` or in `properties.functionAppConfig.scaleAndConcurrency`. Metrics whose names begin with
+`AlwaysReady` are read too, and a 0 there also means none. If the data says nothing about it, the app is
+reviewed, and the report says that its figures do not hold if there are such instances.
+
 ### `metrics[]`
 
 One entry for each resource, named by `azureResourceId` (or `resourceId`, which is the resource's
-`id`). It needs **at least 7 days**, best with one sample per hour. `window.from` and `window.to`
-**must say its time span**. Without a `window` the resource counts as having 0 hours of data and
-gets "not enough data". If there are several entries for one resource, the longest is used.
+`id`). If there are several entries for one resource, the longest is used. These rules hold for VMs and
+for Function apps:
+
+- **At least 7 days**, best with one sample per hour. `window.from` and `window.to` must say the time
+  span, as ISO 8601 times such as `2026-12-07T00:00:00.000Z`. Without a `window` the resource counts as
+  having 0 hours of data and gets "not enough data".
+- **At least 84 samples.** Every metric except `MemoryWorkingSet` needs its `sampleCount`. A figure from
+  fewer samples counts as missing.
+- **At most one hour between two samples.** Longer gaps are read as missing hours.
+- **Figures must be JSON numbers**, here and in `costs`. A figure in quotes, such as `"70.08"`, counts as
+  missing, and no message says that the quotes are the reason.
 
 `p95` is the value that 95% of the samples do not exceed. It stands for the busy hours without the
 rarest peaks.
@@ -282,6 +298,9 @@ For a VM:
 | `Network Out Total` | bytes in one sample | `p95` | Only for turning off. Without it, the network is not checked |
 | `Network In Total` | | | May be sent. This version does not use it |
 
+`avg` and `p95` must not be above `max`. Otherwise `avg` and `max` are both ignored, as if they were
+missing.
+
 Why the lowest memory: the metric says how much memory is **free**. The busiest moment is when the
 least is free. A high percentile of free memory would describe a quiet moment and make the VM look
 smaller than it needs to be.
@@ -292,13 +311,14 @@ For a Function app:
 |--------|------|------------|--------|
 | `OnDemandFunctionExecutionCount` | executions in one sample | `avg` and `p95` | yes |
 | `OnDemandFunctionExecutionUnits` | megabyte-milliseconds in one sample. 1,024,000 of them are one GB-second, which is 1 GB of memory in use for one second | `avg` and `p95` | yes |
+| | | `max` | Only for a move to a VM. Without it, no VM can be chosen |
 | `MemoryWorkingSet` | bytes, of one instance | `max` | no. Without it, a smaller memory size cannot be chosen |
 
-Every metric except `MemoryWorkingSet` also needs its `sampleCount`. A figure from fewer than 84
-samples counts as missing.
+The `max` of the execution units must not be below their `avg` or `p95`. Otherwise it is ignored, as if
+it were missing.
 
-A Function app's load of a month is worked out from what was measured, so a missing sample counts as
-no use. If more than 5% of the samples are missing, the report says that the load may be higher.
+The monthly load is estimated from the samples. A missing sample counts as no use. If more than 5% of
+the samples are missing, the report says that the load may be higher.
 
 ### `costs[]`
 
@@ -317,47 +337,65 @@ vCPUs (processor cores of a VM). A VM whose CPU or memory is above 80% today is 
 sizes with the same or double the vCPUs are considered, also if they cost more. The model gets at
 most six sizes.
 
-**Turn off a VM.** Offered when nothing seems to use it. The CPU figures are added up over all
-vCPUs, in percent of one core: `max` may be at most 2 and `p95` must be below 3. So a VM with 2 vCPUs
-may never have been above 1%. The outgoing network must be below 2% of what its size can send. This
-follows the shutdown rule of Azure Advisor, Microsoft's advice service, but takes the highest CPU of
-the whole week. Without the CPU's `avg` and `max` or without the network figure, it is not offered.
+**Turn off a VM.** Offered when nothing seems to use it. The program multiplies each CPU percentage by
+the number of vCPUs. The highest value times vCPUs must be 2 or less, and `p95` times vCPUs below 3. So
+a VM with 2 vCPUs may never have been above 1%. The outgoing network must be below 2% of what its size
+can send. This follows the shutdown rule of Azure Advisor, Microsoft's advice service, but takes the
+highest CPU of the whole time measured. Without the CPU's `avg` and `max` or without the network figure,
+it is not offered. The report says how many days were measured, and that work that runs once a month may
+not show in them.
 
 **Move a VM's app to Azure Functions.** Offered with 512 MB and 2,048 MB of memory, if the input has
 the code and the `avg` and `max` of the CPU, and if the VM is not above 80% today. If there is no
 Flex Consumption price for the region, no move is offered, and the VM is still reviewed. (A Function
 app without this price is reported as "needs a person".) The cost depends on how often the app is
-called, so it is a range. In the cheap case only the CPU use above 5% is paid. In the
-expensive case enough instances for the busiest moment run all month. The move can be chosen only if
-the scan finds nothing that stops it and even the expensive case costs no more than today.
+called, so the report gives two estimates:
+
+- The **high estimate** is the cost if the app were as busy all month as at its highest CPU.
+- The **low estimate** is the cost if the app is called little. Only the CPU use above 5% is paid.
+
+**The high estimate is not an upper limit.** Both count CPU use only. Requests that wait, for example for
+a database, and many short requests cost more. So the option also says how many requests may run at the
+same time, on average day and night, for the move to stay cheaper than today.
+
+The move can be chosen only if the scan finds nothing that stops it and the high estimate is no more than
+today's cost. If the VM runs Windows, the option says that the app must work on Linux.
 
 **Another memory size for a Function app.** Smaller sizes are offered if they can save money. The
 next larger one is offered if more than 80% of the memory is in use. A smaller size also has less
 CPU, so a run can take longer. That is why its saving is shown as a range that starts at 0.
 
-**Move a Function app to a VM.** The three cheapest Linux sizes that carry the busy load and cost less
-than today. One of them can be chosen only if the input has the code and every function in it is
-started by a web request. A VM has no other triggers, such as a timer or a queue.
+**Move a Function app to a VM.** The report shows up to three Linux sizes: the cheapest ones that carry the
+busiest hour measured, have room for the memory of at least one instance, and cost less than today. A
+trigger is what starts a function. A move to a VM is possible only if web requests, not timers or queue
+messages, start every function. So none of the sizes can be chosen if:
+
+- the input does not have the code, or the code has another trigger,
+- the busiest hour is not known, because the `max` of the execution units is missing,
+- a few hours carry most of the load: the `avg` of the execution units is above their `p95`.
 
 The expected load must stay inside these limits:
 
 | What is offered, for which resource | CPU | Network | Memory |
 |-------------------------------------|-----|---------|--------|
-| A VM size, for what the new size has less of, if the VM is user-facing or this is unknown | 40% | 40% | 60% |
+| A smaller VM size, user-facing or unknown (only for what gets smaller) | 40% | 40% | 60% |
 | A VM size, in all other cases | 80% | 80% | 80% |
-| A VM for a Function app that is user-facing or this is unknown | 40% | not checked | 60% |
+| A VM for a Function app, user-facing or unknown | 40% | not checked | 60% |
 | A VM for any other Function app | 80% | not checked | 80% |
-| Less memory for a Function app that is user-facing or this is unknown | | | 60% |
+| Less memory for a Function app, user-facing or unknown | | | 60% |
 | Another memory size, in all other cases | | | 80% |
+
+"Unknown" means that the input does not say whether people use the resource (`userFacing`).
 
 Money:
 
-- With a bill, the cost of a new VM size is the bill scaled by how much the list price changes.
+- With a bill, a new VM size costs: your bill × new list price ÷ old list price.
 - Without a bill (or with a bill of 0), the report uses the pay-as-you-go list price and says so. For
   a VM that is the price for 730 hours, for a Function app the price of its measured load.
 - The cost on Azure Functions is what is left after the free monthly amounts, 250,000 executions and
   100,000 GB-seconds. All apps of a subscription share these.
-- When a cost is a range, the total saving in the report counts the expensive case.
+- When a cost is a range, the report shows the higher cost first, and the total saving counts that one.
+  For a move to Azure Functions this is the high estimate.
 - Only **compute** is priced. Disks, IP addresses, storage, monitoring, reservations and savings plans
   are not. A VM that is turned off still pays for its disks and IP addresses until they are deleted.
 - Prices are read live from `prices.azure.com`.
@@ -366,27 +404,34 @@ Money:
 
 A move to Azure Functions works for one kind of app: a web app in Python that uses the library
 FastAPI, with a `requirements.txt` in its folder or in one above it. The scan reads the code as text.
-**The code is never run or imported.**
+**The code is never run or imported.** For a Flask or Django app the program says that only FastAPI apps
+can be moved.
 
 The scan rules a move out if it finds, for example:
 
 - background threads, timers, extra processes or a scheduler such as APScheduler,
+- a pool (threads or processes that wait for work) that is made when the app starts,
 - WebSockets, or code that runs when the app starts or stops,
-- SQLite, or files written to the disk,
+- SQLite or another database in a file (TinyDB, `shelve`, Chroma, DuckDB), or files written to the disk,
 - a database address on the same machine that no setting can change,
-- data that the app keeps in memory and that a request changes,
+- data or a queue that the app keeps in memory and that a request changes,
+- a module that only Windows has, such as `winreg` or `win32com`, because the new app runs on Linux. An
+  import inside `try` with `except ImportError` is allowed. One behind `if os.name == "nt"` is not,
 - an existing `function_app.py` or `host.json`,
 - an import that leads nowhere, or a line in `requirements.txt` that it cannot carry over, such as
   `-r other.txt` or a web address.
 
-Other findings are only warnings in the report, for example `BackgroundTasks`, large packages such as
-`torch`, or a setting whose name is worked out while the app runs.
+Other findings are only warnings in the report, for example `BackgroundTasks`, work that a request hands
+to other threads, large packages such as `torch`, an import that `requirements.txt` does not name, or a
+setting whose name is worked out while the app runs.
 
 If the model then chooses the move, it reads the app's code itself and looks for what the scan cannot
 see, such as a request that takes over 230 seconds. Each problem it names must point to a real line.
-If it finds one, or if the code could not be checked, the move is ruled out and the model decides
-again. Before the files are written, the scan runs once more. If the code changed in the meantime, the
-result is "needs a person".
+"No problems" counts only if it is the whole answer. If the model finds a problem, or if the code could
+not be checked, the move is ruled out and the model decides again.
+
+Before the files are written, the scan runs once more. If the code changed in the meantime, the result
+is "needs a person".
 
 ## What leaves your computer
 
@@ -396,6 +441,7 @@ With `--llm nvidia` or `--llm groq`, this is sent to that company's service.
 
 - The resource's name, type, region, tags and notes, the days of data and whether people use it. For a
   VM also its size and operating system, for a Function app its plan and memory size.
+- The first and last measured day, for a Function app and for a VM that could be turned off or moved.
 - Its load figures, and the options with their costs and savings. These come from your bill, if there
   is one.
 - If the input has the code: what the scan found that matters for a move, at most five problems and
@@ -404,10 +450,24 @@ With `--llm nvidia` or `--llm groq`, this is sent to that company's service.
   the triggers that a VM does not have.
 - After a move was ruled out: also the problems that the model itself found in the code.
 
+The Azure resource ID is not sent. A name, a tag or a finding of the scan that contains the resource's
+subscription ID is left out or shown as `hidden`.
+
 **Before a move to Azure Functions, the code check sends the app's code:** the whole text of the
 Python file with the app and of every file in the repository that it imports, directly or through
-another file, up to 120,000 characters. Azure subscription IDs, and logins inside web addresses (`https://user:password@host`), are
-replaced by `<hidden>` first. **Any other password written directly in the code is sent.**
+another file, up to 120,000 characters. Only this is hidden first:
+
+- this resource's own subscription ID, and any ID that stands behind `/subscriptions/`,
+- logins inside web addresses (`https://user:password@host`),
+- texts that the code keeps under a name with `password`, `passwd`, `pwd`, `secret`, `token`,
+  `credential`, `api_key`, `access_key` or `private_key` in it, for example `db_password = "..."`. If such a
+  text has 8 characters or more, it is also hidden in the rest of the code, unless the code uses the same
+  word as a name.
+
+**Everything else is sent.** So a password is still sent if it stands under another name
+(`STRIPE = "..."`), only in a comment, inside a longer text, or in a call without a name
+(`login("admin", "...")`). If a file cannot be searched for passwords, no code is sent and the move is
+ruled out.
 
 **For another size, turning off or a move to a VM, with a `repoPath`, the file search sends:**
 
@@ -416,14 +476,15 @@ replaced by `<hidden>` first. **Any other password written directly in the code 
 - paths of files in the repository, with the **search words** that matched and the line numbers. The
   search words are the resource name, the **resource group name** and tag values,
 - **the code that the locator's model reads**, and matched lines when it searches the code itself.
-  Nothing is replaced here, so a password in such a file is sent, and so is a subscription ID.
 
-One exception: when the name is found only through a name template (such as `"${var.prefix}-vm"`), up
-to 100 characters of that evidence, with the template in it, are sent before the model reads anything.
+**Nothing is hidden in the code that the file search sends.** A password in such a file is sent, and so is
+a subscription ID.
+
+Sometimes the code builds the name from parts, such as `"${var.prefix}-vm"`. Then up to 100 characters of
+that line are sent first, before the model reads any file.
 
 **What is never read:** files with the names `.env*`, `*.pem`, `*.key`, `*.pfx`, `*secret*`,
-`local.settings.json` or `appsettings*.json`, files that are not text, files over 1 MB, and links. The program does not send the
-Azure resource ID or the subscription ID itself. Tags that contain the subscription ID are left out.
+`local.settings.json` or `appsettings*.json`, files that are not text, files over 1 MB, and links.
 
 **For customer code, use a local model (`--llm ollama`).** That path has not been tested.
 
@@ -441,21 +502,24 @@ them before you pass them on.
 About the advice:
 
 - **A quote is checked for being real, not for being the right one.** A real sentence can
-  be about another kind of VM. A quote can even start after a "Don't". **A person must
-  read the quotes** before acting.
-- **A real figure can be used for the wrong point.** The code checks that every figure in
-  a reason was given to the model, not that it is used for what it measures. **Read the
+  be about another kind of VM. A quote can even leave out the word "Don't" before it, which reverses
+  its meaning. **A person must read the quotes** before acting.
+- **A real figure can be used for the wrong point.** The code checks that every figure and
+  date in a reason was given to the model, not that it is used for what it measures. **Read the
   reasons.**
 - **Disks are not checked.** Another size can allow fewer data disks and less disk speed.
   Check both before you resize.
 - Only the 16 VM sizes in
   [`src/optimizer/data/vm_sizes.json`](src/optimizer/data/vm_sizes.json) can be reviewed
   (D, Das, E and F series). Others are reported as "needs a person".
-- For Function apps only the Flex Consumption plan is supported, and only its on-demand use is counted.
-  Instances that are always kept ready are not priced.
+- For Function apps only the Flex Consumption plan is supported, and only without always-ready instances.
+- **Each app is priced as if it had all the free monthly amounts to itself.** With several apps in one
+  subscription, the total saving can be too high.
 
 About moves:
 
+- **The cost of a move to Azure Functions counts CPU use only.** Time that requests spend waiting is not in
+  it. See [when each change is offered](#when-each-change-is-offered).
 - **Only the app in the repository is checked.** Whatever else runs on the VM is not known.
 - **The new app has not been run.** The scan and the model can miss a problem. Whether the app fits into
   the chosen memory must be tested.
@@ -479,7 +543,7 @@ About running it:
 ## The measurement
 
 **This section covers only the seven VM examples, from before turning off, moves and Function apps
-were added.** The measurement of all fourteen examples follows.
+were added.** All fourteen examples have not been measured yet.
 
 Seven made-up VMs, reviewed three times on 2026-12-23 with `nvidia` and
 `nvidia/nemotron-3-ultra-550b-a55b`. **This is a small test.** It shows that the workflow

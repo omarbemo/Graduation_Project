@@ -11,7 +11,7 @@ For all resources:
   The sample file has one summary for the whole period. Without a value for each hour we cannot see that a VM is quiet at night, so the option "turn off a VM at night and on weekends" waits for this answer.
 - [ ] **7 days of data.** Can every VM and every Function app come with at least 7 days, with one sample per hour? The sample file has 3 hours, which is too little for any advice.
 - [ ] **How the samples come.** How far apart are they? And if an hour had no use, does it come as 0 or not at all?
-  We work out the time between two samples from their number, and we need at least 84 of them. If quiet hours are left out, an app that is used little can look as if it has too little data.
+  We work out the time between two samples from their number, and we need at least 84 of them. If quiet hours are left out, an app that is used little can look as if it has too little data. Samples more than one hour apart look the same as missing hours, so the program reads them as hourly samples with gaps.
 - [ ] **Cost.** Can you send the monthly cost of each VM and Function app for compute only (without disks, IP addresses and storage), with its `azureResourceId` and the currency? Our calculation scales the whole amount, so a bill that includes disks makes the saving look too big.
 - [ ] **People or not.** Do you know whether people use a resource directly (`userFacing`: true or false)? When it is missing, we use the stricter limits.
 - [ ] **Tags.** Can you send the tags? A tag such as "disaster recovery" can change the advice.
@@ -21,6 +21,7 @@ For VMs:
 
 - [ ] **Average and highest CPU.** Can you send `avg` and `max` of `Percentage CPU`, next to `p95`? Without both, "turn off" and the move to Azure Functions are not offered.
 - [ ] **Memory.** Can you send the lowest value (or p1) of `Available Memory Percentage` or `Available Memory Bytes`? The sample file has CPU only, and we need both.
+- [ ] **Requests.** For a VM with a web app: how many requests come in an hour, and how long do they take (average and highest)? Without this, the cost of a move to Azure Functions is worked out from CPU use only. That does not show requests that wait, for example for a database, and they cost money too. The input has no field for this yet.
 - [ ] **Network.** Can you send `Network Out Total` as well? Without it "turn off" is not offered, because a VM that only sends data would look unused. For another size it is not required, but the report then says that the network was not checked.
 - [ ] **Operating system.** Can you send the operating system and the licence type? Windows has another price.
 - [ ] **Data disks.** Can you send how many data disks a VM has, and their speed? A smaller size can allow fewer disks and less disk speed. The program does not check this today, so a person has to.
@@ -30,9 +31,10 @@ For VMs:
 For Function apps:
 
 - [ ] **Settings.** Can you send `kind`, the plan and `instanceMemoryMB`? We support the Flex Consumption plan only. Without these three, an app is not reviewed.
+- [ ] **Always-ready instances.** Does the app have instances that Azure keeps running all day? Can you send the list `alwaysReady`, and an empty list if there are none? The metrics that begin with `AlwaysReady` also help. An app that has such instances is not reviewed. If we do not know, the report says that its figures may not hold.
 - [ ] **Metrics.** Can you send these three? The first two are required. Are the units the ones below?
   - `OnDemandFunctionExecutionCount`: `avg` and `p95` of the executions in one sample.
-  - `OnDemandFunctionExecutionUnits`: `avg` and `p95` of the megabyte-milliseconds in one sample. We count 1,024,000 of them as one GB-second. With another unit, every cost would be wrong.
+  - `OnDemandFunctionExecutionUnits`: `avg`, `p95` and `max` of the megabyte-milliseconds in one sample. Without `max`, no move to a VM can be chosen. We count 1,024,000 of them as one GB-second. With another unit, every cost would be wrong.
   - `MemoryWorkingSet`: `max`, in bytes, of one instance. Without it, a smaller memory size cannot be chosen.
 
 ## Next steps for us
@@ -42,6 +44,7 @@ For Function apps:
 - [x] Add the move from a VM to Azure Functions, with the code from the `Migration` branch.
 - [x] Add changes to Function apps, and moves from a Function app to a VM.
 - [ ] Measure the decisions on all fourteen examples. The numbers in `optimizer/README.md` cover the first seven only.
+- [ ] Connect the production model: GLM or a frontier model (one of the strongest models that exist). NVIDIA's service is used for testing only. This needs a new provider in `make_llm` (`resource_locator/ai_service/llm.py`), a new measurement with `evaluate`, and a look at what the contract says about customer code.
 - [ ] Try a local model (`--llm ollama`). Customer code should not go to an outside service, and this path has not been tested.
 - [ ] Limit `repoPath` to one folder before the program is offered through a web address. Today it can name any folder on the computer.
 

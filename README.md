@@ -1,11 +1,10 @@
 # Graduation Project: Azure Resource Optimizer
 
 This project looks at how busy Azure resources are and proposes what to do with each one:
-keep it, change its size, turn it off or move it. It reviews two kinds of resources: virtual
-machines (VMs), which are rented computers, and Function apps, which are programs that Azure
-runs only when they are called. Each proposal comes with the money, the reasons as quotes
-from Microsoft's documentation, and either the code files to look at or, for a move to Azure
-Functions, the new files.
+keep it, change its size, turn it off or move it. It reviews virtual machines (VMs), which are
+rented computers, and Function apps, which are programs that Azure runs only when they are
+called. Each proposal shows the money, gives quotes from Microsoft's documentation as reasons,
+and names the code files to look at or adds the new files for a move.
 
 **It changes nothing in Azure.** The result is a report, and a person decides.
 
@@ -25,9 +24,9 @@ one resource at a time. Step 9 runs once, at the end.
 4. **Search Microsoft's guidance** (Mini-RAG): find passages with the rules for these options,
    and passages that say when not to follow them.
 5. **Decide** (AI model): pick one option and quote the passages as reasons.
-6. **Check the answer** (code): is each quote really in its passage, was every number given to
-   the model, and may this option be chosen? If not, the model is told what is wrong. It gets
-   at most 3 tries.
+6. **Check the answer** (code): is each quote really in its passage, was every number and
+   date given to the model, and may this option be chosen? If not, the model is told what is
+   wrong. It gets at most 3 tries.
 7. One of these two, for a proposed change:
    - **Find the related files** (resource locator): for another size, turning off or a move to
      a VM, find the files that define or deploy the resource. This also needs the code folder.
@@ -101,14 +100,15 @@ built with LangGraph, a library that connects steps into a graph.
 - **The optimizer is a workflow.** Its steps and their order are fixed in code. The model
   answers one question at a time, and code checks each answer.
 - **The locator has an agent in it.** Here the model chooses its own next step. It can read a
-  file, search for a text or list a folder, as often as it needs, up to a limit of 25 steps.
-  It cannot change anything.
+  file, search for a text or list a folder, as often as it needs, up to a limit of 25 steps
+  (15 when the resource's name is in no file). It cannot change anything.
 
 ## Quick start
 
 You need Python 3.11 or newer, [uv](https://docs.astral.sh/uv/) (installs the packages),
 [ripgrep](https://github.com/BurntSushi/ripgrep) (searches files) and an API key from
-[NVIDIA](https://build.nvidia.com), whose service runs the AI model.
+[NVIDIA](https://build.nvidia.com), whose service runs the AI model. NVIDIA's model is used for
+testing only. For production, a stronger model will be connected.
 
 1. Clone this repository.
 2. Copy `resource_locator/.env.example` to `resource_locator/.env` and put your key on the
@@ -153,7 +153,8 @@ The locator and Mini-RAG can also be used on their own. See
 
 - **Omar Bassam:** Mini-RAG and the resource locator.
 - **omartarek2423:** the first LangGraph workflow for VM costs, with live Azure prices and the
-  PDF report, and the `Migration` branch: the generator for the files of a move, the steps of a
-  move, the settings form and the example `orders-app`.
+  PDF report, and the `Migration` branch: the method that prices a load on Azure Functions, the
+  generator for the files of a move, the steps of a move, the settings form and the example
+  `orders-app`.
 
 The optimizer joins both.
