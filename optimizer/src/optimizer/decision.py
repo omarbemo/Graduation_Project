@@ -31,6 +31,11 @@ TASK = """You advise whether one Azure {reviewed} should be {actions}.
 Code has already worked out the options and all their figures. You choose one option
 and explain the choice with quotes from the Microsoft documentation passages below.
 
+The goal is to pay less for this resource while it can still do its work. So choose the
+cheapest option that fits, unless a passage speaks against it for this resource. If keep
+lists a problem, the resource is too small today: then choose an option without problems,
+although it costs more.
+
 Rules:
 - Choose only an option from the list, and only one marked "fits: yes". "action" is that
   option's action and "option_id" is its ID, written exactly.

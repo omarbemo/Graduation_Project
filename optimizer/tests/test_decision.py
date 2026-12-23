@@ -403,6 +403,11 @@ TODAY_TASK = """You advise whether one Azure virtual machine should be kept as i
 Code has already worked out the options and all their figures. You choose one option
 and explain the choice with quotes from the Microsoft documentation passages below.
 
+The goal is to pay less for this resource while it can still do its work. So choose the
+cheapest option that fits, unless a passage speaks against it for this resource. If keep
+lists a problem, the resource is too small today: then choose an option without problems,
+although it costs more.
+
 Rules:
 - Choose only an option from the list, and only one marked "fits: yes". "action" is that
   option's action and "option_id" is its ID, written exactly.
@@ -490,6 +495,16 @@ AT_ONCE = "If you choose a move, name this as a risk, with that number."
 def test_the_prompt_of_todays_vms_is_unchanged():
     task, data = start_messages(vm(), options, passages[:1])
     assert (task.content, data.content) == (TODAY_TASK, TODAY_DATA)
+
+
+def test_every_resource_is_reviewed_for_the_same_goal():
+    """The documents can speak against a cheaper option, but the cheaper one is the normal
+    choice. Without this, models kept everything as "the safest choice"."""
+    [goal] = [part for part in TODAY_TASK.split("\n\n") if part.startswith("The goal is")]
+    idle, app = idle_vm(), function_app()
+    for item, choices in [(vm(), options), (idle, vm_options(idle, hourly)),
+                          (moving()[0], moving()[1]), (app, function_choices(app))]:
+        assert f"\n\n{goal}\n\nRules:\n" in task_for(item, choices)
 
 
 def test_averages_change_nothing_without_a_new_option():
