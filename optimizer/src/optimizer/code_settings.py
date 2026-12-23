@@ -90,7 +90,7 @@ def _fields(found: Settings, code: Code, family: list[Class]) -> None:
     exact, _ = _option(family, "case_sensitive")
     exact = isinstance(exact, ast.Constant) and exact.value is True
     for one in family:
-        scopes = (one.source.names,)
+        scopes = one.scopes
         for statement in one.node.body:
             name, value, annotation = _declared(statement)
             if not name or name.startswith("_") or name == "model_config":
@@ -124,7 +124,7 @@ def _declared(node: ast.AST) -> tuple[str, ast.AST | None, ast.AST | None]:
 def _option(family: list[Class], name: str) -> tuple[ast.AST | None, Scopes]:
     """An option of the settings class: from the nearest class that sets it."""
     for one in family:
-        scopes = (one.source.names,)
+        scopes = one.scopes
         for keyword in one.node.keywords:
             if keyword.arg == name:
                 return keyword.value, scopes

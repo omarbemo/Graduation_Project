@@ -35,7 +35,8 @@ def test_requirements_that_block(repo, text, line, word):
     "uvicorn # ssh://git@example.com/x me@example.com a:b@c\n",
     "# https://example.com\n\n  \nfastapi  # see https://example.com -r x\n",
     "FastAPI[standard] >= 0.110 ; python_version > '3'\r\nuvicorn\r\n",
-    "# fastapi \\\nfastapi", "requests==2.0\nfastapi==0.1 \\\n  ; python_version > '3'\n",
+    "# fastapi \\\nfastapi", "fastapi  # web \\", "fastapi  # web \\\n",
+    "uvicorn \\\n# web\nfastapi\n", "requests==2.0\nfastapi==0.1 \\\n  ; python_version > '3'\n",
 ])
 def test_requirements_that_are_fine(repo, text):
     repo({"main.py": APP, "requirements.txt": text})
@@ -47,6 +48,7 @@ def test_requirements_that_are_fine(repo, text):
     ("fastapi\n# --index-url https://me:never-copy@example.com/simple\n", 2),
     ("fastapi  # from https://me:never-copy@example.com/x.git\n", 1),
     ("fastapi\r\nuvicorn \\\r\n  # https://never-copy@example.com\r\n", 3),     # a token
+    ("fastapi  # ours \\\nhttps://me:never-copy@example.com/shop.whl\n", 2),
     ("#https://me:never/copy@example.com\nfastapi\n", 1),
 ])
 def test_a_password_in_a_comment(repo, text, line):
@@ -70,6 +72,22 @@ def test_the_names_of_the_packages():
     text = ("# x\r\nFastAPI[all]>=0.1\r\n"
             "Azure_Functions \\\r\n  >=1  # y\r\nfastapi\r\n-r a\r\n./b\r\n")
     assert package_names(text) == {"fastapi": 2, "azure-functions": 3}
+
+
+@pytest.mark.parametrize("text, names", [
+    ("fastapi  # web \\\nuvicorn\nhttpx\n", {"fastapi": 1, "httpx": 3}),       # swallowed
+    ("fastapi\n# web \\\nuvicorn\n", {"fastapi": 1, "uvicorn": 3}),
+    ("fastapi \\\n# web \\\nuvicorn\n", {"fastapi": 1, "uvicorn": 3}),
+    ("fastapi\\\n#egg\nuvicorn\\", {"fastapi": 1, "uvicorn": 3}),
+])
+def test_split_lines_are_joined_before_comments_are_cut(repo, text, names):
+    assert package_names(text) == names                     # the same as pip's own reading
+
+
+def test_a_swallowed_package_is_not_listed(repo):
+    repo({"main.py": APP, "requirements.txt": "uvicorn  # web \\\nfastapi\n"})
+    [blocker] = scan_app(repo.path).blockers
+    assert places([blocker]) == [("requirements.txt", None)] and "fastapi" in blocker.what
 
 
 def test_requirements_that_are_a_link(repo):

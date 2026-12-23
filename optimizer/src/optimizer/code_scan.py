@@ -5,6 +5,7 @@ blocker only hides a move, a missed one breaks somebody's app.
 """
 import ast
 import builtins
+import hashlib
 import logging
 import posixpath
 import re
@@ -108,7 +109,10 @@ def _scan_app(repo: Repo, app_path: str | None) -> AppScan:
                    blockers=_findings(place for blockers, _ in checks for place in blockers),
                    warnings=_findings((place for _, warnings in checks for place in warnings),
                                       once=True),
-                   settings=settings.list())
+                   settings=settings.list(),
+                   digests={path: hashlib.sha256(data).hexdigest()
+                            for path in [*sorted(layout.files), layout.requirements]
+                            if path and (data := repo.once(path)) is not None})
 
 
 # Finding the app
@@ -359,9 +363,12 @@ def _added_outside(repo: Repo, layout: _Layout, entry: str, app_object: str,
         if lines:
             places.append((path, min(lines), OUTSIDE.format(entry)))
     modules = "|".join(sorted({re.escape(_module("", file)[-1]) for file, _ in known}))
-    imports = re.compile(rf"\b(from|import)\b[^\n]*\b({modules})\b".encode())
+    # Two searches in each line: one pattern for both takes minutes on a very long line.
+    imports = [re.compile(rb"\b(from|import)\b"), re.compile(rf"\b({modules})\b".encode())]
     return places + [(path, None, UNREADABLE) for path, text in broken.items()
-                     if path not in layout.unopened and imports.search(text)]
+                     if path not in layout.unopened
+                     and any(all(part.search(line) for part in imports)
+                             for line in text.splitlines())]
 
 
 def _is_test(path: str) -> bool:

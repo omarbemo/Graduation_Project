@@ -2,7 +2,8 @@
 import ast
 import builtins
 import re
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 
 from optimizer.code_reader import (FUNCTIONS, Class, Code, Places, Scopes, Source, assignments,
                                    called, is_joined, own_nodes, plain_text)
@@ -23,6 +24,8 @@ SQLITE_CODE = ("has code for SQLite, which keeps data in a file on the machine's
 WRITES = "writes files to the machine's disk, which Azure Functions does not keep"
 LOCAL_DATABASE = ("connects to a database or another program on the same machine (localhost), "
                   "which does not exist on Azure Functions")
+LOCAL_FALLBACK = ("may connect to a database or another program on the same machine (localhost) "
+                  "when no other address is given, which does not exist on Azure Functions")
 LOCAL_SERVICE = ("uses an address on its own machine (localhost), where Azure Functions has no "
                  "other program")
 MEMORY = ("keeps data in the variable {}, which is lost when the app stops and which every copy "
@@ -90,6 +93,8 @@ WRITE_MODE = re.compile(r"(?=.*[wax+])[rwaxbtU+]{1,4}([:|]\w*)?")
 # They write a file when they get a path, and not when they get something in memory.
 SAVES = {"to_csv", "to_excel", "to_json", "to_parquet", "save", "savefig", "imwrite",
          "ExcelWriter"}
+# For `save`, which also keeps other things than files under a name.
+FILE_NAME = re.compile(r"[/\\]|\.(\d*[A-Za-z]\w*|\{\})$")
 PATH_OPTIONS = {"path", "path_or_buf", "excel_writer", "fname", "fp", "filename"}
 PATHS = {"pathlib.Path", "pathlib.PurePath", "os.path.join"}
 
@@ -113,6 +118,7 @@ class _View:
     source: Source
     scopes: Scopes
     app: str                                 # the full name of the FastAPI app
+    sure: bool = False                       # whether `text` leaves out what is a fallback
 
     def name(self, node: ast.AST) -> str:
         return self.code.origin(node, self.scopes)
@@ -123,18 +129,18 @@ class _View:
         return "" if name.startswith("<") or self.code.is_local(name) else name
 
     def text(self, node: ast.AST | None) -> str | None:
-        return self.code.text(node, self.scopes)
+        return self.code.text(node, self.scopes, self.sure)
 
 
 def check_code(code: Code, defaults: set[int], app: str) -> Places:
     """`defaults`: the nodes inside the default of a setting. An address there can be
     changed without changing the code, so it is a warning and not a blocker."""
     blockers, warnings, changes = [], [], {}
-    kept = _kept_in_memory(code)
+    kept, for_logging = _kept_in_memory(code, app), _for_logging(code)
     for source in code.sources:
         has_fastapi = {*FASTAPI, "fastapi"} & set(source.names.values())
         no_text = set()                      # descriptions, and parts of a longer text
-        at_start = set()                     # what runs once, in a function that makes the app
+        at_start = set()                     # what runs once, while the app is made
         for node, scopes in code.visit(source):
             view = _View(code, source, scopes, app)
             if isinstance(node, ast.Expr):
@@ -143,19 +149,27 @@ def check_code(code: Code, defaults: set[int], app: str) -> Places:
                 no_text.update(id(part) for part in node.values)
             elif is_joined(node):
                 no_text.update((id(node.left), id(node.right)))
-            elif has_fastapi and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 own = list(own_nodes(node.body, stop=FUNCTIONS))
-                if any(isinstance(n, ast.Call) and view.name(n.func) in FASTAPI for n in own):
+                if has_fastapi and any(isinstance(n, ast.Call) and view.name(n.func) in FASTAPI
+                                       for n in own):
                     at_start.update(map(id, own))
-            is_text = isinstance(node, (ast.Constant, ast.JoinedStr)) or is_joined(node)
-            text = view.text(node) if is_text and id(node) not in no_text else None
-            found = [_use(node, view), _method(node), _writes(node, view), _library(node, view)]
+                at_start.update(_set_up(node.args, own))
+            is_text = id(node) not in no_text and (
+                isinstance(node, (ast.Constant, ast.JoinedStr)) or is_joined(node))
+            text = view.text(node) if is_text else None
+            found = [_use(node, view), _method(node), _writes(node, view, for_logging),
+                     _library(node, view)]
             if text and text.startswith("sqlite"):
                 # An address of a database, or only a question such as `kind == "sqlite"`.
                 found.append(SQLITE if ":" in text.split("/")[0] else SQLITE_CODE)
             doubtful = [_doubtful(node, view)]
             if id(node) not in defaults:
-                found.append(_local_database(node, text, view, defaults))
+                if id(node) not in code.fallbacks and _local_database(
+                        node, is_text, replace(view, sure=True), defaults):
+                    found.append(LOCAL_DATABASE)
+                elif _local_database(node, is_text, view, defaults):
+                    doubtful.append(LOCAL_FALLBACK)
                 doubtful.append(_local_service(node, view, defaults))
             line = getattr(node, "lineno", None)
             blockers += [(source.path, line, what) for what in found if what]
@@ -216,10 +230,31 @@ def _libraries(node: ast.AST, view: _View) -> list[str]:
     return [name for name in names if not view.code.is_local(name)]
 
 
-def _writes(node: ast.AST, view: _View) -> str | None:
+def _for_logging(code: Code) -> set[int]:
+    """The ids of the nodes in what dictConfig gets, also through a name."""
+    nodes = [node for source in code.sources for node in ast.walk(source.tree)]
+    given = [value for node in nodes if isinstance(node, ast.Call) and called(node) == "dictConfig"
+             for value in [*node.args, *(k.value for k in node.keywords)]]
+    names = {called(value) for value in given if isinstance(value, (ast.Name, ast.Attribute))}
+    given += [node.value for node in nodes for target in _targets(node)
+              if called(target) in names]
+    return {id(node) for value in given for node in ast.walk(value)}
+
+
+def _targets(node: ast.AST) -> list[ast.AST]:
+    """What an assignment gives a value to; nothing for any other node."""
+    if isinstance(node, ast.AnnAssign):
+        return [node.target] if node.value else []
+    return node.targets if isinstance(node, ast.Assign) else []
+
+
+def _writes(node: ast.AST, view: _View, for_logging: set[int]) -> str | None:
     if isinstance(node, ast.Dict):           # a log file, in a configuration for dictConfig
-        keys = {plain_text(key) for key in node.keys}
-        return WRITES if "filename" in keys and keys & {"class", "()"} else None
+        values = {plain_text(key): value for key, value in zip(node.keys, node.values)}
+        kind = view.text(values.get("class")) or ""
+        handler = ("()" in values or kind.startswith("logging.") or kind.endswith("Handler")
+                   or "class" in values and id(node) in for_logging)
+        return WRITES if "filename" in values and handler else None
     if not isinstance(node, ast.Call):
         return None
     method = node.func.attr if isinstance(node.func, ast.Attribute) else ""
@@ -248,22 +283,22 @@ def _is_none(node: ast.AST) -> bool:
 def _gets_path(call: ast.Call, view: _View) -> bool:
     def is_path(node: ast.AST) -> bool:
         text = view.text(node)
-        if text is not None:
-            return "://" not in text         # s3://... is no disk
-        return (isinstance(node, ast.JoinedStr)
-                or isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)
-                or isinstance(node, ast.Call) and view.library(node.func) in PATHS)
+        if text is None and not isinstance(node, ast.JoinedStr):
+            return (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)
+                    or isinstance(node, ast.Call) and view.library(node.func) in PATHS)
+        text = text or ""                    # s3://... is no disk
+        return "://" not in text and bool(called(call) != "save" or FILE_NAME.search(text))
 
     given = call.args[:1] + [k.value for k in call.keywords if k.arg in PATH_OPTIONS]
     # torch.save(model, "model.pt"), but not image.save(buffer, "PNG")
-    given += [a for a in call.args[1:2] if re.search(r"[./]", view.text(a) or "")]
+    given += [a for a in call.args[1:2] if FILE_NAME.search(view.text(a) or "")]
     return any(is_path(node) for node in given)
 
 
-def _local_database(node: ast.AST, text: str | None, view: _View, defaults: set[int]
-                    ) -> str | None:
+def _local_database(node: ast.AST, is_text: bool, view: _View, defaults: set[int]) -> bool:
+    text = view.text(node) if is_text else None
     if text and (DATABASE_URL.match(text) or DATABASE_TEXT.search(text)):
-        return LOCAL_DATABASE
+        return True
     hosts = []
     # The address on which uvicorn listens is not one that the app connects to.
     if isinstance(node, ast.Call) and not view.name(node.func).startswith("uvicorn."):
@@ -272,9 +307,8 @@ def _local_database(node: ast.AST, text: str | None, view: _View, defaults: set[
     elif isinstance(node, ast.Dict):
         hosts = [value for key, value in zip(node.keys, node.values)
                  if plain_text(key) in ("host", "hostname")]
-    here = any(re.fullmatch(HERE + r"(:\d+)?", view.text(host) or "") for host in hosts
+    return any(re.fullmatch(HERE + r"(:\d+)?", view.text(host) or "") for host in hosts
                if id(host) not in defaults)
-    return LOCAL_DATABASE if here else None
 
 
 def _local_service(node: ast.AST, view: _View, defaults: set[int]) -> str | None:
@@ -314,10 +348,10 @@ def _doubtful(node: ast.AST, view: _View) -> str | None:
 
 # Data that the app keeps in memory between two requests
 
-def _kept_in_memory(code: Code) -> set[str]:
+def _kept_in_memory(code: Code, app: str) -> set[str]:
     """What outlives a request, each with its full name: the dicts, lists and sets of the
-    modules, those and the numbers of the classes, and the same in an object that a module
-    makes."""
+    modules, those and the numbers of the classes, the same in an object that a module
+    makes, and what `app.state` starts with."""
     kept = set()
     for source in code.sources:
         view = _View(code, source, (source.names,), "")
@@ -330,31 +364,56 @@ def _kept_in_memory(code: Code) -> set[str]:
         data = {attribute for one in family
                 for attribute in _class_data(one, code) | _object_data(one, code)}
         kept |= {f"{one.name}.().{attribute}" for one in family for attribute in data}
+    for source in code.sources:
+        for node, scopes in code.visit(source):
+            view = _View(code, source, scopes, app)
+            kept |= {f"{app}.state.{target.attr}" for target in _targets(node)
+                     if isinstance(target, ast.Attribute)
+                     and view.name(target.value).endswith(".state")
+                     and (_is_container(node.value, view) or view.name(node.value) in kept
+                          or _holds_container(node.value, view))}
     return kept
 
 
-def _class_data(one: Class, code: Code) -> set[str]:
-    view = _View(code, one.source, (one.source.names,), "")
-    return {target.id for target, value in assignments(one.node) if _is_data(value, view)}
-
-
-def _object_data(one: Class, code: Code) -> set[str]:
-    """What `__init__` starts as a container or a number: `self.items = {}`."""
-    view, data = _View(code, one.source, (one.source.names,), ""), set()
-    for function in one.node.body:
-        if isinstance(function, ast.FunctionDef) and function.name == "__init__":
-            this = [a.arg for a in function.args.args[:1]]
-            for node in own_nodes(function.body):
-                if isinstance(node, (ast.Assign, ast.AnnAssign)) and _is_data(node.value, view):
-                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                    data |= {t.attr for t in targets if isinstance(t, ast.Attribute)
-                             and getattr(t.value, "id", None) in this}
-    return data
+def _holds_container(value: ast.AST, view: _View) -> bool:
+    """Whether it makes an object of the app's own class with a dict, list or set in it."""
+    name = view.name(value.func) if isinstance(value, ast.Call) else ""
+    return any(_class_data(one, view.code, _is_container)
+               or _object_data(one, view.code, _is_container) for one in view.code.family(name))
 
 
 def _is_data(value: ast.AST | None, view: _View) -> bool:
     number = isinstance(value, ast.Constant) and type(value.value) in (int, float)
     return number or _is_container(value, view)
+
+
+def _class_data(one: Class, code: Code, is_data: Callable = _is_data) -> set[str]:
+    view = _View(code, one.source, one.scopes, "")
+    return {target.id for target, value in assignments(one.node) if is_data(value, view)}
+
+
+def _object_data(one: Class, code: Code, is_data: Callable = _is_data) -> set[str]:
+    """What `__init__` starts as a container or a number: `self.items = {}`."""
+    view, data = _View(code, one.source, one.scopes, ""), set()
+    for function in one.node.body:
+        if isinstance(function, ast.FunctionDef) and function.name == "__init__":
+            this = [a.arg for a in function.args.args[:1]]
+            data |= {t.attr for node in own_nodes(function.body) for t in _targets(node)
+                     if isinstance(t, ast.Attribute) and getattr(t.value, "id", None) in this
+                     and is_data(node.value, view)}
+    return data
+
+
+def _set_up(arguments: ast.arguments, own: list[ast.AST]) -> set[int]:
+    """The ids of `app.state.x` where a function sets it that is given the app itself:
+    `def setup(app)`. With `Depends` it is given the app for every request."""
+    parts = list(ast.walk(arguments))
+    if any(called(part) == "Depends" for part in parts):
+        return set()
+    names = {part.arg for part in parts if isinstance(part, ast.arg)}
+    return {id(part) for node in own for target in _targets(node) for part in ast.walk(target)
+            if isinstance(part, ast.Attribute) and isinstance(part.value, ast.Attribute)
+            and part.value.attr == "state" and getattr(part.value.value, "id", None) in names}
 
 
 def _in_app_state(node: ast.AST, view: _View) -> str | None:
@@ -378,11 +437,12 @@ def _changed(node: ast.AST, view: _View, kept: set[str]) -> str | None:
     """The variable of a module that this node changes while a function runs."""
     if len(view.scopes) == 1:
         return None
+    method = False
     if isinstance(node, ast.Call):
         if node.args and view.library(node.func) in LIST_CHANGES:
             node = node.args[0]
         elif isinstance(node.func, ast.Attribute) and node.func.attr in CHANGES:
-            node = node.func.value
+            node, method = node.func.value, True
         else:
             return None
     elif not isinstance(node, (ast.Name, ast.Attribute, ast.Subscript)) or isinstance(
@@ -397,8 +457,9 @@ def _changed(node: ast.AST, view: _View, kept: set[str]) -> str | None:
         name = view.name(node)
         if name in kept:
             return name
-        if _in_app_state(node, view):
-            return _in_app_state(node, view)
+        state = _in_app_state(node, view)
+        if state and (state in kept or not method):      # a client can have an `update` too
+            return state
         if isinstance(node, (ast.Subscript, ast.Attribute)):
             node = node.value
         elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)

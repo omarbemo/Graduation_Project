@@ -34,7 +34,7 @@ def package_names(text: str) -> dict[str, int]:
 
 def read_requirements(repo: Repo, path: str) -> str | None:
     """The text of the file, or None when it may not or cannot be read."""
-    data = repo.read(path)
+    data = repo.once(path)
     try:
         return None if data is None else data.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -61,9 +61,12 @@ def check_requirements(repo: Repo, path: str) -> Places:
 
 def _passwords(text: str) -> Iterator[int]:
     """The lines with a comment that has a web address with a password or a token in it."""
+    goes_on = False                          # the comment, from the line before
     for number, line in enumerate(text.splitlines(), 1):
         comment = COMMENT.search(line)
-        if comment and any(_has_password(word) for word in comment[0].split()):
+        found = line if goes_on else comment[0] if comment else ""
+        goes_on = bool(found) and _is_split(line)
+        if any(_has_password(word) for word in found.split()):
             yield number
 
 
@@ -79,16 +82,22 @@ def _has_password(word: str) -> bool:
 
 
 def _entries(text: str) -> Iterator[tuple[int, str]]:
-    """The entries as pip reads them: without comments, and with split lines joined."""
+    """The entries as pip reads them: split lines are joined first and comments are cut
+    after that, so a comment can swallow the next line."""
     start, joined = 0, ""
-    for number, line in enumerate(text.splitlines(), 1):
+    for number, line in enumerate([*text.splitlines(), ""], 1):
         start = start or number
-        if line.endswith("\\") and not line.lstrip().startswith("#"):
-            joined += line[:-1]
+        if _is_split(line):
+            joined += line.strip("\\")
             continue
-        yield start, COMMENT.sub("", joined + line).strip()
+        space = " " if line.lstrip().startswith("#") else ""     # it stays a comment
+        yield start, COMMENT.sub("", joined + space + line).strip()
         start, joined = 0, ""
-    yield start, joined.strip()
+
+
+def _is_split(line: str) -> bool:
+    """Whether the entry goes on in the next line. A line that is only a comment ends it."""
+    return line.endswith("\\") and not line.lstrip().startswith("#")
 
 
 def _entry(entry: str) -> tuple[str | None, str | None]:

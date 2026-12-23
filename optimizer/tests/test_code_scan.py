@@ -1,9 +1,12 @@
 """Each test writes a small app and reads it with the scan. Nothing here is run."""
+import hashlib
 import os
+import time
 from pathlib import Path
 
 import pytest
 
+import optimizer.code_reader as code_reader
 import optimizer.code_scan as code_scan
 from code_samples import (APP, opens, places, repo, scan,        # noqa: F401 (two are fixtures)
                           settings)
@@ -116,6 +119,30 @@ def test_an_absolute_app_path_is_refused_even_inside(repo):
 def test_a_repository_that_is_not_there(tmp_path):
     for path in (tmp_path / "missing", Path(__file__)):
         assert scan_app(path).blockers and scan_triggers(path)
+
+
+# What was checked
+
+def test_the_digests_of_the_files_that_were_read(repo):
+    result = scan(repo, "import a\n", a="x = 1\n", unused="x = 1\n")
+    assert result.digests == {
+        path: hashlib.sha256((repo.path / path).read_bytes()).hexdigest()
+        for path in ("a.py", "main.py", "requirements.txt")}
+    before = result.digests
+    assert scan(repo, "import a\n", a="x = 1  # new\n").digests["a.py"] != before["a.py"]
+    assert scan(repo, "import a\n", a="x = 1\n", unused="y = 1\n").digests == before
+    assert scan_app(repo.path, "none").digests == {}
+
+
+def test_a_digest_is_of_the_text_that_was_checked(repo, monkeypatch):
+    # Somebody saves the file again and again while the scan runs.
+    read, parse, times, parsed = Path.read_bytes, code_reader._parse, [], []
+    monkeypatch.setattr(Path, "read_bytes", lambda path: (
+        times.append(path.name) or read(path) + b"# %d\n" % len(times)))
+    monkeypatch.setattr(code_reader, "_parse", lambda code: parsed.append(code) or parse(code))
+    result = scan(repo)
+    assert result.digests["main.py"] == hashlib.sha256(parsed[0]).hexdigest()
+    assert len(parsed) == 1 and times.count("requirements.txt") == 1
 
 
 # The folder that becomes the Function app
@@ -325,6 +352,13 @@ def test_files_outside_that_do_not_add_to_the_app(repo, files):
     assert scan_app(repo.path, "a").blockers == []
 
 
+def test_a_long_line_outside_does_not_hang_the_scan(repo):
+    repo({"worker.py": "app (\n" + "import " * 40_000, "other.py": "app (\nimport x, main\n"})
+    start = time.perf_counter()
+    assert places(scan(repo).blockers) == [("other.py", None)]
+    assert time.perf_counter() - start < 3
+
+
 def test_a_file_that_only_uses_the_app(repo):
     repo({"tests/test_app.py": "from main import app\n@app.get('/')\ndef f(): ...\n",
           "run.py": "import uvicorn\nfrom main import app\nprint(app.title, {}.get(1))\n"
@@ -417,6 +451,14 @@ BLOCKERS = [
     ("import logging\nlogging.basicConfig(level=1, filename='/var/log/never-copy')\n", 4, "file"),
     ("LOG = {'handlers': {'f': {\n    'class': 'logging.FileHandler', 'filename': 'a'}}}\n", 3,
      "file"),
+    *[(f"def f(name):\n    return {{'filename': name, 'class': '{handler}'}}\n", 4, "file")
+      for handler in ("logging.handlers.RotatingFileHandler", "shop.logs.DailyHandler")],
+    ("LOG = {'f': {'()': 'shop.logs.make', 'filename': 'a'}}\n", 3, "file"),
+    ("from logging.config import dictConfig\n"
+     "dictConfig({'handlers': {'f': {'class': 'shop.logs.Daily', 'filename': 'a'}}})\n", 4,
+     "file"),
+    ("import logging.config\nLOG = {'handlers': {\n    'f': {'class': 'shop.logs.Daily', "
+     "'filename': 'a'}}}\nlogging.config.dictConfig(config=LOG)\n", 5, "file"),
     *[(f"def f(x, y):\n    x.{method}('never-copy.x', y)\n", 4, "file") for method in (
         "to_csv", "to_excel", "to_json", "to_parquet", "save", "savefig", "imwrite")],
     ("from cv2 import imwrite\nimwrite('a.png', 1)\n", 4, "file"),
@@ -425,7 +467,10 @@ BLOCKERS = [
     ("OUT = 'out.csv'\ndef f(df):\n    df.to_csv(OUT)\n", 5, "file"),
     ("from pathlib import Path\ndef f(img, name):\n    img.save(Path('out') / name)\n", 5, "file"),
     ("import torch\ntorch.save(app, 'model.pt')\n", 4, "file"),
-    ("def f(img, path):\n    img.save(f'{path}')\n", 4, "file"),
+    *[(f"def f(img, a, b):\n    img.save({path})\n", 4, "file") for path in (
+        "f'{a}.png'", "f'{a}.{b}'", "f'out/{a}'", "'out/' + a", "r'C:\\out'", "a, f'{b}.pt'",
+        "fp='a.png'")],
+    ("def f(df, path):\n    df.to_csv(f'{path}')\n", 4, "file"),
     ("import os\ndef f(img, name):\n    img.save(os.path.join('out', name))\n", 5, "file"),
     # a database on the same machine
     ("URL = 'postgresql+asyncpg://me:never-copy@localhost:5432/shop'\n", 3, "database"),
@@ -455,6 +500,8 @@ BLOCKERS = [
     ("from qdrant_client import QdrantClient\nQdrantClient('localhost', port=6333)\n", 4,
      "localhost"),
     ("import redis\nHOST = 'localhost'\nredis.Redis(HOST)\n", 5, "localhost"),
+    ("import redis\nHOST = None\nif app:\n    HOST = 'localhost'\nredis.Redis(HOST)\n", 7,
+     "localhost"),
     # data in memory
     ("sessions = {}\ndef login(user):\n    sessions[user] = 1\n", 5, "sessions"),
     ("sessions: dict = dict()\ndef out(user):\n    del sessions[user]\n", 5, "sessions"),
@@ -475,7 +522,27 @@ BLOCKERS = [
     ("seen = []\ndef f():\n    also = seen\n    also.append(1)\n", 6, "seen"),
     ("app.state.hits = {}\n@app.get('/')\ndef f(ip):\n    app.state.hits[ip] = 1\n", 6, "hits"),
     ("@app.get('/')\ndef f(request):\n    request.app.state.count += 1\n", 5, "count"),
-    ("def f(request):\n    request.app.state.users.pop(1)\n", 4, "users"),
+    ("app.state.users: dict = {}\ndef f(request):\n    request.app.state.users.pop(1)\n", 5,
+     "users"),
+    ("def f(request):\n    request.app.state.users.pop(1)\ndef setup(api):\n"
+     "    api.state.users = {}\n", 4, "users"),
+    ("def f(request):\n    request.app.state.users[1].append(1)\ndef setup(app):\n"
+     "    state = app.state\n    state.users = {1: []}\n", 4, "users"),
+    ("def f(request, users):\n    request.app.state.users.append(1)\nusers = []\n"
+     "app.state.users = users\n", 4, "users"),
+    ("class Store:\n    def __init__(self):\n        self.items = []\n"
+     "app.state.store = Store()\ndef f(request):\n"
+     "    request.app.state.store.items.append(1)\n", 8, "store"),
+    ("import heapq\ndef f(request):\n    heapq.heappush(request.app.state.jobs, 1)\n", 5,
+     "jobs"),
+    ("def f(request):\n    request.app.state.user = 1\n", 4, "user"),
+    ("def f(request):\n    app = request.app\n    app.state.user = 1\n", 5, "user"),
+    ("def setup(app):\n    app.state.count += 1\n", 4, "count"),
+    ("def setup(app):\n    app.state.sizes['a'] = 1\n", 4, "sizes"),
+    ("def setup(app):\n    @app.get('/')\n    def f(user):\n        app.state.user = user\n", 6,
+     "user"),
+    ("from fastapi import Depends\ndef get(request): return request.app\n"
+     "def f(user, app=Depends(get)):\n    app.state.user = user\n", 6, "user"),
     ("class Store:\n    def __init__(self):\n        self._todos = {}\n    def add(self, t):\n"
      "        self._todos[1] = t\nstore = Store()\n", 7, "_todos"),
     ("class Store:\n    def __init__(self):\n        self.next: int = 1\n    def add(self):\n"
@@ -542,6 +609,11 @@ def test_a_lifespan_blocks(repo):
     "    form.save(commit=False)\n    img.save(buffer, 'PNG')\n    img.save(buffer, format='PNG')\n"
     "    df.to_parquet('s3://bucket/a')\n",
     "def save(name): ...\nsave('x')\n",
+    "def f(repo, memory, i):\n    repo.save(f'order:{i}', {})\n    repo.save('order')\n"
+    "    repo.save(f'{i}')\n    memory.save(i, 'Done.')\n    memory.save('v1.2', i)\n"
+    "    memory.save('s3://bucket/a.png')\n",
+    "@app.post('/c')\ndef f(name, kind):\n    return [{'filename': name, 'class': 'cat'},\n"
+    "            {'filename': name, 'class': kind}]\n",
     "def f(img, a, b):\n    img.save(a())\n    img.save(a + b)\n    return {'class': 'x'}\n",
     # texts with localhost that are no address of a database
     "def f(url, names):\n    names.append('localhost')\n    url.startswith('localhost')\n"
@@ -559,6 +631,11 @@ def test_a_lifespan_blocks(repo):
     "app.state.limiter = {}\napp.state.limiter['a'] = 1\n",
     "def create():\n    api = FastAPI()\n    api.state.x = 1\n    app = FastAPI()\n"
     "    app.state.limiter = 1\n    return 1\n",
+    "def setup(app, limiter):\n    app.state.limiter = limiter\n    app.state.a: int = 1\n"
+    "    app.state.b, app.state.c = 1, 2\nsetup(app, 1)\n",
+    "class Client:\n    timeout = 3\napp.state.es = Client()\ndef f(request, o):\n"
+    "    request.app.state.es.update(index='a')\n    request.app.state.session.add(o)\n"
+    "    request.app.state.mongo.users.update({}, {})\n",
     "class Cart:\n    def __init__(self):\n        self.items = []\n    def add(self, t):\n"
     "        self.items.append(t)\ndef f():\n    cart = Cart()\n    cart.add(1)\n",
     "from pydantic import BaseModel\nclass Cart(BaseModel):\n    items: list = []\n"
@@ -829,6 +906,17 @@ def test_a_fault_in_the_scan_is_a_blocker(repo, monkeypatch, caplog):
     ("import openai\nopenai.OpenAI(base_url='http://127.0.0.1:8080/v1')\n", 4, "localhost"),
     ("OLLAMA = 'http://localhost:11434/api'\n", 3, "localhost"),
     ("HOST = 'localhost'\nURL = f'http://{HOST}:9200'\n", 4, "localhost"),
+    # the host is only the one of this machine when nothing else is given
+    ("import os, redis\ndef f():\n    host = os.getenv('REDIS_HOST')\n    if not host:\n"
+     "        host = 'localhost'\n    return redis.Redis(host=host)\n", 8, "localhost"),
+    ("import redis\ndef f(host=None):\n    if not host:\n        host = 'localhost'\n"
+     "    return redis.Redis(host)\n", 7, "localhost"),
+    ("import os\ntry:\n    HOST = os.environ['HOST']\nexcept KeyError:\n"
+     "    HOST = 'localhost'\nURL = f'redis://{HOST}/0'\n", 8, "localhost"),
+    ("import os\nurl = os.getenv('DB')\nif not url:\n"
+     "    url = 'postgresql://me:never-copy@localhost/x'\n", 6, "localhost"),
+    ("import redis\nclass Config:\n    HOST = 'localhost'\n    HOST = app.title or HOST\n"
+     "redis.Redis(Config.HOST)\n", 7, "localhost"),
     ("import os\ndef f(name):\n    return os.getenv(name)\n", 5, "name"),
     ("import os\nos.environ[f'{app}_KEY']\n", 4, "name"),
     ("import os\nos.getenv('DB_HOST', 'localhost')\n", 4, "DB_HOST"),
@@ -891,6 +979,9 @@ def test_settings_from_the_environment(repo, code, expected):
      {"A": True, "B": False, "C": True}),
     ("from pydantic import BaseSettings as B\nclass S(B):\n    a: str\n", {"A": True}),
     ("import pydantic_settings as p\nclass S(p.BaseSettings):\n    a: str\n", {"A": True}),
+    ("def get():\n    from pydantic_settings import BaseSettings as B\n"
+     "    from pydantic import Field as F\n    class S(B):\n        a: str\n"
+     "        b: str = F('x', alias='BB')\n    return S()\n", {"A": True, "BB": False}),
     (BASE + "class S(BaseSettings):\n    model_config = SettingsConfigDict(extra='ignore', "
             "env_prefix='x_')\n"
             "    a: str\n", {"X_A": True}),

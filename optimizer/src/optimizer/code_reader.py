@@ -56,6 +56,7 @@ class Repo:
         self.others: set[str] = set()        # the OTHER_FILES
         self.links: set[str] = set()         # files and folders; never followed
         self.packages: set[str] = set()      # folders with a .py file somewhere in them
+        self._once: dict[str, bytes | None] = {}
         self._trees: dict[str, ast.Module | None] = {}
         for here, folders, names in os.walk(folder):
             place = Path(here).relative_to(folder).as_posix()
@@ -92,10 +93,16 @@ class Repo:
         except OSError:
             return None
 
+    def once(self, path: str) -> bytes | None:
+        """The same as `read`, but later calls give the same bytes, also after an edit."""
+        if path not in self._once:
+            self._once[path] = self.read(path)
+        return self._once[path]
+
     def tree(self, path: str) -> ast.Module | None:
         """None for a file that cannot be read as Python."""
         if path not in self._trees:
-            code = self.read(path)
+            code = self.once(path)
             self._trees[path] = None if code is None else _parse(code)
         return self._trees[path]
 
@@ -150,6 +157,7 @@ class Source:
 class Class:
     source: Source
     node: ast.ClassDef
+    scopes: Scopes                           # the names known where it stands
     bases: list[str]                         # where they come from, in full
 
     @property
@@ -168,24 +176,32 @@ class Code:
         self._names = {source.module: source.names for source in sources}
         self._local = {source.module.split(".")[0] for source in sources}
         self._texts: dict[str, ast.AST] = {}     # the constants, by their full names
+        self.fallbacks: set[int] = set()         # the ids of those that only fill a gap
         self.classes: dict[str, Class] = {}
         for source in sources:
             source.names.update(_module_names(source))
         self._share_stars()
         for source in sources:
             self._add_texts(source.module, source.tree)
-            for node in ast.walk(source.tree):
+            for node, scopes in self.visit(source):
                 if isinstance(node, ast.ClassDef):
-                    one = Class(source, node, [self.origin(base, (source.names,))
-                                               for base in node.bases])
+                    one = Class(source, node, scopes, [self.origin(base, scopes)
+                                                       for base in node.bases])
                     self._add_texts(one.name, node)
                     self.classes[one.name] = one
         self.instances = self._name_instances()
 
-    def _add_texts(self, owner: str, body: ast.AST) -> None:
-        for target, value in assignments(body):
+    def _add_texts(self, owner: str, body: ast.AST, given: Iterable[str] = ()) -> None:
+        """The texts that names stand for. When a name also gets something else, or is one
+        of the arguments `given`, its text is a fallback: `if not host: host = "x"`."""
+        pairs = list(assignments(body))
+        other = {target.id for target, value in pairs
+                 if plain_text(value) is None and not isinstance(value, ast.Constant)}
+        for target, value in pairs:
             if plain_text(value) is not None:
                 self._texts[f"{owner}.{target.id}"] = value
+                if target.id in other or target.id in given:
+                    self.fallbacks.add(id(value))
 
     def forget(self, defaults: set[int]) -> None:
         """Texts that are only the default of a setting are no constants."""
@@ -244,7 +260,7 @@ class Code:
                 given = _argument_names(node, methods.get(id(node)))
                 inner = (_function_names(node, body, source.package, (given, *scopes)), *scopes)
                 if isinstance(node.body, list):
-                    self._add_texts(f"<{id(node)}>", node)
+                    self._add_texts(f"<{id(node)}>", node, given)
             inside = {id(child) for child in body}
             # Decorators, defaults and annotations belong to the scope around it.
             todo.extend((child, inner if id(child) in inside else scopes)
@@ -281,14 +297,15 @@ class Code:
     def is_module(self, name: str) -> bool:
         return name in self._names
 
-    def text(self, node: ast.AST | None, scopes: Scopes) -> str | None:
+    def text(self, node: ast.AST | None, scopes: Scopes, sure: bool = False) -> str | None:
         """A text in the code, also through the constants in it: `f"redis://{HOST}"`. Only
-        to compare it with something, never to show it."""
+        to compare it with something, never to show it. `sure`: without the fallbacks."""
         def constant(part: ast.AST) -> str | None:
             if not isinstance(part, (ast.Name, ast.Attribute)):
                 return None
             # What an object has can come from its class: `Config().HOST`.
-            return plain_text(self._texts.get(self.origin(part, scopes).replace(".()", "")))
+            found = self._texts.get(self.origin(part, scopes).replace(".()", ""))
+            return None if sure and id(found) in self.fallbacks else plain_text(found)
 
         return plain_text(node, constant)
 

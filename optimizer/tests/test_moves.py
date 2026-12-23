@@ -294,12 +294,13 @@ def append(file, text):
     lambda app: append(app / "main.py",
                        '\n@app.websocket("/ws")\nasync def ws(socket): pass\n'),
     lambda app: append(app / "main.py", '\nkey = os.environ["NEW_KEY"]\n'),
+    lambda app: append(app / "main.py", "# only a comment\n"),
     lambda app: append(app / "requirements.txt", "\ntorch\n"),
     lambda app: append(app / "requirements.txt",
                        "\n# https://me:secret@example.com/simple\n"),
     lambda app: (app / "host.json").write_text("{}"),
     lambda app: (app / "main.py").unlink(),
-], ids=["websocket", "setting", "package", "password", "functions file", "deleted"])
+], ids=["websocket", "setting", "comment", "package", "password", "functions file", "deleted"])
 def test_no_files_when_the_code_changed_after_the_check(repo, change):
     checked_before = chosen(repo)
     change(repo / "backend")

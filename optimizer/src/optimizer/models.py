@@ -126,6 +126,7 @@ class AppScan(BaseModel):
     blockers: list[Finding] = []
     warnings: list[Finding] = []
     settings: list[Setting] = []
+    digests: dict[str, str] = {}           # SHA-256 of `files` and requirements.txt as checked
 
 
 class Move(BaseModel):
