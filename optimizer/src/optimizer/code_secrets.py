@@ -8,7 +8,7 @@ The code is read as a syntax tree and never run.
 import ast
 import re
 import warnings
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 
 from optimizer.code_reader import called
 
@@ -22,8 +22,10 @@ LOOKUPS = {"getenv", "get", "pop", "setdefault", "getattr", "config", "env"}
 NAMES_IT = {"key", "name", "alias", "validation_alias", "env"}      # options with such a name
 QUOTES = re.compile(r"""^[A-Za-z]*('''|\"""|'|")|('''|\"""|'|")$""")
 NEW_LINE = re.compile(r"\r\n?|\n")
+WORD = re.compile(r"\w+")
 
 Pair = tuple[ast.AST | str | None, ast.AST | None]           # a name and what it stands for
+Step = tuple[ast.AST, bool, bool]            # part of a value, in a call?, in the key of a dict?
 
 
 class Unreadable(Exception):
@@ -32,17 +34,19 @@ class Unreadable(Exception):
 
 def hide_secrets(files: dict[str, str]) -> tuple[dict[str, str], Callable[[str], str]]:
     """The same files without their passwords, and what hides those in any other text."""
-    values, names, shown = set(), set(), {}
+    values, keys, names, shown = set(), set(), set(), {}
     for path, text in files.items():
         tree = _parse(text)
         names |= _names(tree)
-        shown[path], found = _hide_in_place(text, tree)
+        shown[path], found, found_keys = _hide_in_place(text, tree)
         values |= found
+        keys |= found_keys
 
     def hide(text: str) -> str:
-        return _hide_values(text, values, names)
+        return _hide_values(text, values | keys, names)
 
-    return {path: hide(text) for path, text in shown.items()}, hide
+    # A key such as "database" is an ordinary word in the rest of the code.
+    return {path: _hide_values(text, values, names) for path, text in shown.items()}, hide
 
 
 def _parse(text: str) -> ast.Module:
@@ -61,27 +65,32 @@ def _names(tree: ast.Module) -> set[str]:
             if isinstance(name := getattr(node, field, None), str) for word in name.split(".")}
 
 
-def _hide_in_place(text: str, tree: ast.Module) -> tuple[str, set[str]]:
-    lines = [0, *(end.end() for end in NEW_LINE.finditer(text))]
+def _hide_in_place(text: str, tree: ast.Module) -> tuple[str, set[str], set[str]]:
+    """The text without them, the values to hide wherever they stand, and the keys."""
+    data = text.encode()                     # Python counts the columns in bytes
+    lines = [0, *(end.end() for end in re.finditer(NEW_LINE.pattern.encode(), data))]
 
-    def place(line: int, column: int) -> int:
-        """Python counts the columns in bytes."""
-        start = lines[line - 1]
-        return start + len(text[start:start + column].encode()[:column].decode(errors="ignore"))
+    def written(start: int, end: int | None) -> str:
+        return data[start:end].decode(errors="ignore")
 
-    places, values = {}, set()
-    for node, secret in _secrets(tree):
-        start = place(node.lineno, node.col_offset)
-        end = place(node.end_lineno, node.end_col_offset)
+    places, values, keys = {}, set(), set()
+    for node, secret, is_key in _secrets(tree):
+        start = lines[node.lineno - 1] + node.col_offset
+        end = lines[node.end_lineno - 1] + node.end_col_offset
         places[start] = max(end, places.get(start, 0))
         # Also as it is written, here and between other quotes.
-        values |= {secret, QUOTES.sub("", text[start:end]), secret.replace("\\", "\\\\")}
+        (keys if is_key else values).update(
+            [secret, QUOTES.sub("", written(start, end)), secret.replace("\\", "\\\\")])
     parts, last = [], 0
     for start, end in sorted(places.items()):
         if start >= last:                    # otherwise it is inside the one before
-            parts += [text[last:start], f'"{HIDDEN}"', _new_lines(text[start:end])]
+            parts += [written(last, start), f'"{HIDDEN}"', _new_lines(written(start, end))]
             last = end
-    return "".join([*parts, text[last:]]), {v for v in values if len(v.strip()) >= SHORTEST}
+    return "".join([*parts, written(last, None)]), _long(values), _long(keys)
+
+
+def _long(values: set[str]) -> set[str]:
+    return {value for value in values if len(value.strip()) >= SHORTEST}
 
 
 def _new_lines(text: str) -> str:
@@ -89,28 +98,43 @@ def _new_lines(text: str) -> str:
     return "".join(NEW_LINE.findall(text))
 
 
-def _hide_values(text: str, values: Iterable[str], names: set[str]) -> str:
-    for value in sorted(values, key=len, reverse=True):      # one can be a part of another
-        if re.fullmatch(r"\w+", value):
-            text = re.sub(r"\w+", lambda word: word[0] if word[0] in names
-                          else word[0].replace(value, HIDDEN), text)
-        else:
-            text = text.replace(value, HIDDEN + _new_lines(value))
-    return text
+def _hide_values(text: str, values: set[str], names: set[str]) -> str:
+    """In one pass over the text, since the code can have thousands of values."""
+    lengths: dict[str, set[int]] = {}        # of the values, by how they start
+    for value in values:
+        lengths.setdefault(value[:SHORTEST], set()).add(len(value))
+    named = {place for word in WORD.finditer(text) if word[0] in names
+             for place in range(*word.span())}
+    spans: list[tuple[int, int]] = []
+    for start in range(len(text) if values else 0):
+        for length in sorted(lengths.get(text[start:start + SHORTEST], ()), reverse=True):
+            value = text[start:start + length]
+            if value in values and not (start in named and WORD.fullmatch(value)):
+                end = start + length
+                if spans and start < spans[-1][1]:       # they overlap, so all of it goes
+                    start, last = spans.pop()
+                    end = max(end, last)
+                spans.append((start, end))
+                break                        # a shorter one is inside this one
+    parts, last = [], 0
+    for start, end in spans:
+        parts += [text[last:start], HIDDEN, _new_lines(text[start:end])]
+        last = end
+    return "".join([*parts, text[last:]])
 
 
 # --- what is a password ---
 
-def _secrets(tree: ast.Module) -> Iterator[tuple[ast.AST, str]]:
-    """The texts under a telling name: what to hide, and its value."""
+def _secrets(tree: ast.Module) -> Iterator[tuple[ast.AST, str, bool]]:
+    """The texts under a telling name: what to hide, its value and whether it is a key."""
     todo: list[tuple[ast.AST, ast.AST | None]] = [(tree, None)]
+    seen: set[Step] = set()
     while todo:
         # Inside an f-string Python 3.11 gives wrong places, so all of it goes.
         node, outer = todo.pop()
-        for name, value in _pairs(node):
-            if value and TELLING.search(_name(name)):
-                for text in _texts(value):
-                    yield from ((outer or text, part) for part in _values(text))
+        for value in _under_a_telling_name(node):
+            for text, is_key in _texts(value, seen):
+                yield from ((outer or text, part, is_key) for part in _values(text))
         outer = outer or (node if isinstance(node, ast.JoinedStr) else None)
         todo.extend((child, outer) for child in ast.iter_child_nodes(node))
 
@@ -138,9 +162,48 @@ def _name(node: ast.AST | str | None) -> str:
     return getattr(node, "attr", "") or getattr(node, "id", "") or getattr(node, "arg", "")
 
 
+def _tells(name: ast.AST | str | None) -> bool:
+    return bool(TELLING.search(_name(name)))
+
+
+def _under_a_telling_name(node: ast.AST) -> list[ast.AST]:
+    """What a node assigns to such a name, passes as it, stores under it or compares with
+    it. Each value is there once, however many names there are."""
+    if isinstance(node, ast.BoolOp):         # os.getenv("X_PASSWORD") or "..."
+        asked = [value.args[0] for value in node.values if isinstance(value, ast.Call)
+                 and value.args]
+        return _beside([*node.values, *asked], node.values)
+    if isinstance(node, ast.Compare):
+        return _beside([node.left, *node.comparators], [node.left, *node.comparators])
+    if isinstance(node, ast.Call):
+        return _passed(node)
+    return [value for name, value in _pairs(node) if value and _tells(name)]
+
+
+def _beside(names: list[ast.AST], values: list[ast.AST]) -> list[ast.AST]:
+    """The values with a telling name beside them. A value can be such a name itself, so a
+    second name is needed for the first, and no third one."""
+    telling = [name for name in names if _tells(name)][:2]
+    return [value for value in values if any(name is not value for name in telling)]
+
+
+def _passed(call: ast.Call) -> list[ast.AST]:
+    """What follows a name in a call: `os.getenv("X_PASSWORD", "...")`. A name that is an
+    option also names the first value: `Field("...", alias="DB_PASSWORD")`."""
+    if called(call) == "compare_digest":
+        return _beside(call.args, call.args)
+    after = next((place for place, name in enumerate(call.args, 1)
+                  if isinstance(name, ast.Constant) and _tells(name)), None)
+    option = any(k.arg in NAMES_IT and _tells(k.value) for k in call.keywords)
+    if after is None and not option:
+        return []
+    first = call.args[:1] if option and called(call) not in LOOKUPS else []
+    return [*first, *(call.args[after:] if after else []),
+            *(k.value for k in call.keywords if k.arg in ("default", "value"))]
+
+
 def _pairs(node: ast.AST) -> list[Pair]:
-    """The names in a node, each with what is assigned to it, passed as it, stored under it
-    or compared with it."""
+    """The names in a node, each with its value."""
     if isinstance(node, ast.Assign):
         return [pair for target in node.targets for pair in _assigned(target, node.value)]
     if isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
@@ -155,14 +218,7 @@ def _pairs(node: ast.AST) -> list[Pair]:
                 *zip(node.kwonlyargs, node.kw_defaults)]
     if isinstance(node, ast.Tuple) and len(node.elts) == 2:      # ("password", "...")
         return [tuple(node.elts)] if isinstance(node.elts[0], ast.Constant) else []
-    if isinstance(node, ast.BoolOp):         # os.getenv("X_PASSWORD") or "..."
-        asked = [value.args[0] for value in node.values if isinstance(value, ast.Call)
-                 and value.args]
-        return [(name, value) for name in [*node.values, *asked] for value in node.values
-                if name is not value]
-    if isinstance(node, ast.Compare):
-        return _each_with_each([node.left, *node.comparators])
-    return _passed(node) if isinstance(node, ast.Call) else []
+    return []
 
 
 def _assigned(target: ast.AST, value: ast.AST) -> list[Pair]:
@@ -173,43 +229,34 @@ def _assigned(target: ast.AST, value: ast.AST) -> list[Pair]:
     return [(target, value)]
 
 
-def _each_with_each(nodes: list[ast.AST]) -> list[Pair]:
-    return [(one, other) for one in nodes for other in nodes if one is not other]
-
-
-def _passed(call: ast.Call) -> list[Pair]:
-    """What follows a name in a call: `os.getenv("X_PASSWORD", "...")`."""
-    if called(call) == "compare_digest":
-        return _each_with_each(call.args)
-    pairs = [(name, value) for place, name in enumerate(call.args, 1)
-             if isinstance(name, ast.Constant) for value in call.args[place:]]
-    names = [*(a for a in call.args if isinstance(a, ast.Constant)),
-             *(k.value for k in call.keywords if k.arg in NAMES_IT)]
-    return pairs + [(name, k.value) for name in names for k in call.keywords
-                    if k.arg in ("default", "value")]
-
-
-def _texts(value: ast.AST) -> Iterator[ast.AST]:
-    """The texts that a value is made of. In a call an address is left out: it says where
-    a token comes from."""
-    todo = [(value, False)]
+def _texts(value: ast.AST, seen: set[Step]) -> Iterator[tuple[ast.AST, bool]]:
+    """The texts that a value is made of, and whether each is the key of a dict. In a call
+    an address is left out: it says where a token comes from. `seen`: what was looked at
+    before, as a value can stand under many names."""
+    todo: list[Step] = [(value, False, False)]
     while todo:
-        node, in_call = todo.pop()
+        step = todo.pop()
+        if step in seen:
+            continue
+        seen.add(step)
+        node, in_call, is_key = step
         if isinstance(node, ast.JoinedStr):
-            yield node
+            yield node, is_key
         elif isinstance(node, ast.Constant):
             text = node.value if isinstance(node.value, (str, bytes)) else ""
             address = "://" if isinstance(text, str) else b"://"
             if text.strip() and not (in_call and address in text):
-                yield node
+                yield node, is_key
         elif isinstance(node, ast.Call):
             inner = [node.func.value] if isinstance(node.func, ast.Attribute) else []
             looks_up = called(node) in LOOKUPS or _name(*inner or [""]) == "env"
             inner += node.args[1:] if looks_up else node.args
             inner += [k.value for k in node.keywords if k.arg not in NAMES_IT]
-            todo.extend((one, True) for one in inner)
+            todo.extend((one, True, is_key) for one in inner)
         else:
-            todo.extend((one, in_call) for one in _parts(node))
+            if isinstance(node, ast.Dict):   # {"sk-live-...": "alice"}
+                todo.extend((key, in_call, True) for key in node.keys if key)
+            todo.extend((one, in_call, is_key) for one in _parts(node))
 
 
 def _parts(node: ast.AST) -> list[ast.AST]:
