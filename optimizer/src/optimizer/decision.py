@@ -6,15 +6,17 @@ the quotes are real and no figure is made up.
 import html
 import json
 import re
+from typing import TypeVar
 
 from ai_service.locator.agent import _parse
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from mini_rag.doc_index import Passage
 from optimizer.calculator import finding_texts
 from optimizer.models import AppScan, Decision, Option, Reason, ReviewItem
 
+Answer = TypeVar("Answer", bound=BaseModel)
 SHAPE = ('{"final": {"action": "...", "option_id": "...", "reasons": '
          '[{"text": "...", "passage_id": "...", "quote": "..."}], "risks": ["..."]}}')
 MIN_QUOTE = 20          # characters: shorter pieces are found almost anywhere
@@ -184,11 +186,15 @@ def _safe(item: ReviewItem, value: str) -> str:
 
 def names_subscription(item: ReviewItem, text: str) -> bool:
     """Whether the text would give away the subscription ID."""
-    hidden = ["/subscriptions/"]
+    return "/subscriptions/" in text.lower() or without_subscription(item, text) != text
+
+
+def without_subscription(item: ReviewItem, text: str) -> str:
+    """The text with the subscription ID replaced, for a text that is needed as a whole."""
     found = re.search(r"/subscriptions/([^/]+)", item.azure_resource_id, re.IGNORECASE)
-    if found:
-        hidden.append(found[1].lower())
-    return any(secret in text.lower() for secret in hidden)
+    if not found:
+        return text
+    return re.sub(re.escape(found[1]), "<hidden>", text, flags=re.IGNORECASE)
 
 
 def printable(item: ReviewItem, text: str) -> str:
@@ -245,7 +251,8 @@ def _passage(passage: Passage) -> str:
 
 # --- the reply ---
 
-def read_reply(text: str) -> tuple[Decision | None, list[str]]:
+def read_reply(text: str, wanted: type[Answer] = Decision
+               ) -> tuple[Answer | None, list[str]]:
     """Never raises: whatever the model sends, it gets told what to fix."""
     try:
         found = _parse(text)
@@ -254,17 +261,17 @@ def read_reply(text: str) -> tuple[Decision | None, list[str]]:
     if not found or not isinstance(found.get("final"), dict):
         return None, ['The reply has no JSON object with a "final" object in it.']
     try:
-        return Decision.model_validate(found["final"]), []
+        return wanted.model_validate(found["final"]), []
     except ValidationError as error:
         # Only the field and what is wrong with it, never the model's own input.
         problems = [f"{'.'.join(map(str, e['loc']))}: {e['msg']}." for e in error.errors()]
         return None, problems[:MOST_PROBLEMS]
 
 
-def correction(problems: list[str]) -> str:
+def correction(problems: list[str], shape: str = SHAPE) -> str:
     listed = "\n".join(f"- {problem}" for problem in problems)
     return (f"Your answer was not accepted:\n{listed}\n"
-            f"Fix this and reply with exactly one JSON object and nothing else:\n{SHAPE}")
+            f"Fix this and reply with exactly one JSON object and nothing else:\n{shape}")
 
 
 # --- the checks ---

@@ -4,13 +4,17 @@ from dataclasses import replace
 
 import pytest
 
-from builders import FAILS, VM_ID, Scripted, vm
+from builders import FAILS, VM_ID, Scripted, function_app, vm
+from code_samples import APP, repo      # noqa: F401 (`repo` is a fixture)
 from mini_rag.doc_index import Passage
+from optimizer.code_scan import scan_app, scan_triggers
 from optimizer.graph import Deps, build_graph, review_all
 from optimizer.models import CodeFiles, FileRef
-from optimizer.prices import NoPrice
+from optimizer.prices import FunctionPrices, NoPrice
+from optimizer.report import write_pdf
 
-PRICES = {"Standard_D4s_v5": .192, "Standard_D2s_v5": .096}
+PRICES = {"Standard_D4s_v5": .192, "Standard_D2s_v5": .096, "Standard_D8as_v5": .344}
+FUNCTIONS = FunctionPrices(gb_second=0.000026, execution=0.0000004)
 QUOTE = "P95 of CPU and Outbound Network utilization at 40% or lower"
 PASSAGE = Passage(id="advisor-resize#4", doc_id="advisor-resize", title="Resize rules",
                   url="https://learn.microsoft.com/x", updated="2026-04-01",
@@ -27,6 +31,8 @@ def answer(option_id="resize:Standard_D2s_v5", action="modify", quote=QUOTE):
 GOOD = answer()
 KEEP = answer("keep", "keep")
 BAD = answer(option_id="resize:Standard_X")
+
+
 def hourly(size, region, windows, currency):
     if region == "nowhere":
         raise RuntimeError("price service down at /home/someone")
@@ -43,7 +49,12 @@ def make(*replies, passages=(PASSAGE,), files=FOUND):
         asked.append(change)
         return files
 
-    return Deps(llm, hourly, lambda item, options: list(passages), find_files), llm, asked
+    deps = Deps(
+        llm=llm, hourly=hourly, function_prices=lambda region, currency: FUNCTIONS,
+        scan_app=lambda item: scan_app(item.repo_path, item.app_path),
+        scan_triggers=lambda item: scan_triggers(item.repo_path, item.app_path),
+        search=lambda item, options: list(passages), find_files=find_files)
+    return deps, llm, asked
 
 
 def review(item=None, *replies, **kwargs):
@@ -182,11 +193,11 @@ def test_run_totals():
     assert run.created_at.tzinfo is not None
 
 
-def test_a_shutdown_is_a_change_without_a_file_search():
+def test_a_shutdown_searches_the_files_too():
     result, _, asked = review(vm(cpu=0.4, cpu_max=0.5, network=1),
                               answer("shutdown", "shutdown"))
     assert result.outcome == "shutdown" and result.chosen.target == "turned off"
-    assert asked == []
+    assert result.files == FOUND and asked == ["turn off"]
 
 
 def test_run_total_counts_a_shutdown():
@@ -207,8 +218,10 @@ def test_empty_run():
 
 def test_graph_has_the_steps_of_the_diagram():
     nodes = set(build_graph(make()[0]).get_graph().nodes)
-    assert {"check_data", "calculate_options", "search_documents", "decide",
-            "check_decision", "locate_files", "finish"} <= nodes
+    assert nodes == {
+        "__start__", "check_data", "scan_code", "calculate_options", "search_documents",
+        "decide", "check_decision", "check_code", "build_move", "locate_files", "finish",
+        "__end__"}
 
 
 @pytest.mark.parametrize("status", ["no_repo", "failed"])
@@ -277,3 +290,250 @@ def test_a_broken_review_logs_no_name_and_only_a_safe_id(caplog, item_id, shown)
     assert not error.exc_info
     [trace] = [r for r in caplog.records if r.exc_info]
     assert trace.levelno == logging.DEBUG
+
+
+# --- a move to Azure Functions ---
+
+MOVE = answer("functions:flex-512", "migrate")
+CLEAR = '{"final": {"blockers": []}}'
+SLEEP = "import time\n\n@app.get('/slow')\ndef slow():\n    time.sleep(300)\n"
+BLOCKED = json.dumps({"final": {"blockers": [
+    {"path": "main.py", "quote": "time.sleep(300)", "why": "a request waits too long"}]}})
+FOUND_IN_CODE = "the code: a request waits too long (main.py, line 7)"
+MOVES = ["functions:flex-512", "functions:flex-2048"]
+
+
+def movable(repo, **changes):
+    """A VM with little to do, whose app the scan lets go."""
+    repo({"requirements.txt": "fastapi\n", "main.py": APP + SLEEP})
+    return vm(cpu=4, cpu_avg=2, cpu_max=6, repo_path=repo.path, **changes)
+
+
+def moves_of(result):
+    return {o.id: o for o in result.options if o.id.startswith("functions:")}
+
+
+def test_a_move_whose_code_is_clear_gets_its_files(repo):
+    result, llm, asked = review(movable(repo), MOVE, CLEAR)
+    assert result.outcome == "migrate" and result.chosen.id == "functions:flex-512"
+    assert result.move.name == "web-vm-01-func"
+    assert sorted(result.move.files) == ["function_app.py", "host.json", "requirements.txt"]
+    assert result.code_checked and result.scan == scan_app(repo.path)
+    assert result.calls == len(llm.seen) == 2 and result.reasons
+    assert "time.sleep(300)" in llm.seen[1][1].content
+    assert result.files is None and asked == []
+
+
+def test_a_blocked_move_is_decided_again_without_it(repo):
+    result, llm, asked = review(movable(repo), MOVE, BLOCKED, KEEP)
+    assert result.outcome == "keep" and result.move is None and asked == []
+    assert not result.code_checked and result.calls == 3
+    for option in moves_of(result).values():
+        assert not option.fits and FOUND_IN_CODE in option.problems
+    first, _, second = llm.seen
+    assert FOUND_IN_CODE not in first[1].content
+    assert len(second) == 2 and second[1].content.count(FOUND_IN_CODE) == len(MOVES)
+    # What the model found is not the scan's: `build_move` compares that with a new scan.
+    assert result.scan == scan_app(repo.path)
+
+
+def test_a_reason_against_a_move_is_added_to_the_ones_it_has(repo):
+    before = review(movable(repo, monthly_cost=50), KEEP)[0]
+    after = review(movable(repo, monthly_cost=50), MOVE, BLOCKED, KEEP)[0]
+    assert moves_of(before)["functions:flex-2048"].problems
+    for option_id, option in moves_of(before).items():
+        assert moves_of(after)[option_id].problems == [*option.problems, FOUND_IN_CODE]
+
+
+def test_the_documents_are_searched_again_for_what_is_left(repo):
+    deps, _, _ = make(MOVE, BLOCKED, KEEP)
+    asked = []
+
+    def search(item, options):
+        asked.append(any(o.action == "migrate" and o.fits for o in options))
+        return [PASSAGE]
+
+    deps.search = search
+    review_all([movable(repo)], deps)
+    assert asked == [True, False]
+
+
+def test_nothing_found_for_the_second_decision_needs_a_person(repo):
+    deps, llm, _ = make(MOVE, BLOCKED, KEEP)
+    found = iter([[PASSAGE], []])
+    deps.search = lambda item, options: next(found)
+    [result] = review_all([movable(repo)], deps).results
+    assert result.outcome == "needs_review" and "passages" in result.problems[0]
+    assert result.chosen is None and result.calls == len(llm.seen) == 2
+
+
+def test_the_second_decision_has_all_its_calls(repo):
+    result, llm, _ = review(movable(repo), BAD, BAD, MOVE, BLOCKED, BAD, BAD, KEEP)
+    assert result.outcome == "keep" and result.calls == len(llm.seen) == 7
+
+
+def test_the_second_decision_can_fail_too(repo):
+    result, llm, _ = review(movable(repo), MOVE, BLOCKED, BAD, BAD, BAD, KEEP)
+    assert result.outcome == "needs_review" and result.problems[0] == GAVE_UP
+    assert result.chosen is None and result.reasons == []
+    assert result.calls == len(llm.seen) == 5
+
+
+def test_a_blocked_move_cannot_be_chosen_again(repo):
+    result, llm, _ = review(movable(repo), MOVE, BLOCKED, MOVE,
+                            answer("functions:flex-2048", "migrate"), GOOD)
+    assert result.outcome == "modify" and result.calls == len(llm.seen) == 5
+    assert "does not fit" in llm.seen[3][-1].content
+
+
+def test_a_check_that_fails_is_like_a_blocker_but_says_so(repo):
+    result, llm, _ = review(movable(repo), MOVE, FAILS, KEEP)
+    why = "the code could not be checked: the model gave no answer (ConnectionError)"
+    assert result.outcome == "keep" and not result.code_checked and result.calls == 3
+    for option in moves_of(result).values():
+        assert not option.fits and option.problems == [why]
+    assert why in llm.seen[2][1].content
+
+
+def test_no_files_when_the_code_changed_after_the_check(repo):
+    class Slow(Scripted):
+        def _call(self, messages, *args, **kwargs):
+            if len(self.seen) == 1:                 # while the model reads the code
+                repo({"main.py": APP})
+            return super()._call(messages, *args, **kwargs)
+
+    deps, _, asked = make()
+    deps.llm = Slow(responses=[MOVE, CLEAR])
+    [result] = review_all([movable(repo)], deps).results
+    assert result.outcome == "needs_review" and result.move is None
+    assert result.problems == ["the code changed since it was checked"]
+    assert result.chosen is None and result.reasons == [] and asked == []
+    assert moves_of(result) and result.calls == 2
+
+
+def test_a_move_that_breaks_keeps_what_was_worked_out(repo, monkeypatch):
+    def broken(*args):
+        raise OSError("disk")
+
+    monkeypatch.setattr("optimizer.graph.build_move", broken)
+    result, _, _ = review(movable(repo), MOVE, CLEAR)
+    assert result.problems == ["the review stopped with an error (OSError)"]
+    assert moves_of(result) and result.scan.entry == "main.py" and result.calls == 2
+
+
+# --- the code scan and the prices ---
+
+def never(*asked):
+    raise AssertionError("asked without a repository")
+
+
+def test_without_a_repository_nothing_is_scanned_and_no_move_is_offered():
+    deps, llm, _ = make(MOVE, KEEP)
+    deps = replace(deps, scan_app=never, scan_triggers=never, function_prices=never)
+    [result] = review_all([vm(cpu=4, cpu_avg=2, cpu_max=6)], deps).results
+    assert result.outcome == "keep" and result.scan is None and moves_of(result) == {}
+    assert "is not in the list" in llm.seen[1][-1].content      # the move it asked for
+    assert "Azure Functions" not in llm.seen[0][1].content
+
+
+def test_a_scan_that_finds_something_blocks_the_move(repo):
+    repo({"requirements.txt": "fastapi\n",
+          "main.py": APP + "import threading\nthreading.Thread(target=print).start()\n"})
+    result, llm, _ = review(vm(cpu=4, cpu_avg=2, cpu_max=6, repo_path=repo.path), KEEP)
+    assert result.outcome == "keep" and result.scan.blockers and len(llm.seen) == 1
+    assert list(moves_of(result)) == MOVES
+    assert not any(o.fits for o in moves_of(result).values())
+
+
+def test_the_warnings_of_the_scan_reach_the_model(repo):
+    item = movable(repo)
+    repo({"requirements.txt": "fastapi\ntorch\n"})
+    result, llm, _ = review(item, KEEP)
+    assert result.scan.warnings and result.scan.blockers == []
+    assert "Code: torch is a large package" in llm.seen[0][1].content
+
+
+def broken_part(*asked):
+    raise OSError("/home/someone")
+
+
+@pytest.mark.parametrize("part, moves", [("scan_app", MOVES), ("function_prices", [])])
+def test_a_scan_or_price_that_fails_leaves_the_other_options(repo, caplog, part, moves):
+    deps, _, _ = make(GOOD)
+    [result] = review_all([movable(repo)], replace(deps, **{part: broken_part})).results
+    assert result.outcome == "modify" and list(moves_of(result)) == moves
+    assert not any(o.fits for o in moves_of(result).values())
+    assert "OSError" in caplog.text and "someone" not in caplog.text
+
+
+# --- Function apps ---
+
+TRIGGER = ("import azure.functions as func\napp = func.FunctionApp()\n\n"
+           "@app.{}(arg_name='x')\ndef run(x): pass\n")
+TO_VM = answer("vm:Standard_D8as_v5", "migrate")
+
+
+def test_a_function_app_is_kept():
+    result, llm, asked = review(function_app(), KEEP)
+    assert result.outcome == "keep" and result.chosen.target == "Flex Consumption, 2048 MB"
+    assert "Function app" in llm.seen[0][0].content and asked == []
+
+
+def test_a_function_app_gets_another_memory_size():
+    result, _, asked = review(function_app(), answer("memory:512"))
+    assert result.outcome == "modify" and result.files == FOUND
+    assert asked == ["resize Flex Consumption, 2048 MB to Flex Consumption, 512 MB"]
+
+
+def test_a_function_app_moves_to_a_vm(repo):
+    repo({"function_app.py": TRIGGER.format("route")})
+    result, llm, asked = review(function_app(repo_path=repo.path), TO_VM)
+    assert result.outcome == "migrate" and result.chosen.target == "Standard_D8as_v5"
+    assert asked == ["move from Azure Functions to a VM"] and result.files == FOUND
+    assert len(llm.seen) == 1 and result.move is None and not result.code_checked
+
+
+@pytest.mark.parametrize("trigger, why", [
+    (None, "the code was not given"), ("queue_trigger", "started by a queue trigger")])
+def test_a_function_app_stays_when_a_vm_cannot_start_it(repo, trigger, why):
+    changes = {}
+    if trigger:
+        repo({"function_app.py": TRIGGER.format(trigger)})
+        changes = {"repo_path": repo.path}
+    result, llm, _ = review(function_app(**changes), TO_VM, KEEP)
+    [option] = [o for o in result.options if o.id == "vm:Standard_D8as_v5"]
+    assert result.outcome == "keep" and not option.fits and why in option.problems[0]
+    assert "does not fit" in llm.seen[1][-1].content
+
+
+def test_a_trigger_scan_that_fails_leaves_the_other_options():
+    deps, _, _ = make(answer("memory:512"))
+    deps = replace(deps, scan_triggers=broken_part)
+    [result] = review_all([function_app(repo_path="/somewhere")], deps).results
+    [option] = [o for o in result.options if o.id == "vm:Standard_D8as_v5"]
+    assert result.outcome == "modify" and "could not be checked" in option.problems[0]
+
+
+def test_a_function_app_without_a_price_needs_a_person_and_says_why():
+    def none(region, currency):
+        raise NoPrice(f"No price for Flex Consumption in {region}")
+
+    deps, llm, _ = make()
+    [result] = review_all([function_app()], replace(deps, function_prices=none)).results
+    assert result.outcome == "needs_review" and llm.seen == []
+    assert result.problems == ["No price for Flex Consumption in eastus"]
+
+
+def test_the_report_agrees_with_the_total_of_every_kind_of_change(repo, tmp_path):
+    deps, _, _ = make(GOOD, answer("shutdown", "shutdown"), MOVE, CLEAR, TO_VM, KEEP,
+                      BAD, BAD, BAD)
+    movable(repo)
+    repo({"api/function_app.py": TRIGGER.format("route")})
+    run = review_all([
+        vm(id="a"), vm(id="b", cpu=0.4, cpu_max=0.5, network=1), movable(repo, id="c"),
+        function_app(id="d", repo_path=repo.path, app_path="api"), vm(id="e"), vm(id="f")],
+        deps)
+    assert [r.outcome for r in run.results] == [
+        "modify", "shutdown", "migrate", "migrate", "keep", "needs_review"]
+    assert run.monthly_saving == round(70.08 + 140.16 + 107.64 + 156.25, 2)
+    write_pdf(run, tmp_path / "report.pdf")         # refuses a total that is not the sum

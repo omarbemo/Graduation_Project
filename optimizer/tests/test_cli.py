@@ -9,14 +9,15 @@ from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
 import optimizer.__main__ as cli
 import optimizer.evaluate as evaluate
-from builders import Scripted, vm_payload
+from builders import Scripted, function_payload, metric, vm_payload, window
+from code_samples import APP, repo      # noqa: F401 (`repo` is a fixture)
 from mini_rag.doc_index import Passage
 from optimizer.calculator import vm_options
 from optimizer.code_files import find_files
 from optimizer.decision import start_messages
 from optimizer.inputs import load_request
 from optimizer.knowledge import load_sources
-from optimizer.prices import NoPrice
+from optimizer.prices import FunctionPrices, NoPrice
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 NAMES = ["web-vm-01", "shop-vm-02", "api-vm-03", "orders-vm-04", "files-vm-05",
@@ -69,10 +70,15 @@ class World:
         monkeypatch.setattr(cli, "make_llm", lambda kind, model=None: self.llm)
         monkeypatch.setattr(cli, "open_index", lambda: self.index)
         monkeypatch.setattr(cli, "vm_hourly", self.hourly)
+        monkeypatch.setattr(cli, "function_prices", self.function_prices)
 
     def hourly(self, *args):
         self.priced.append(args)
         return hourly(*args)
+
+    def function_prices(self, *args):
+        self.priced.append(args)
+        return FunctionPrices(gb_second=0.000026, execution=0.0000004)
 
     def have_pages(self):
         self.pages.mkdir(parents=True)
@@ -127,6 +133,47 @@ def test_the_line_of_a_change_says_what_and_how_much(world, capsys):
     assert world.run() == 0
     assert ("web-vm-01: modify, Standard_D4s_v5 to Standard_D2s_v5, "
             "saves 70.08 USD a month") in capsys.readouterr().out
+
+
+def choose(option_id, action):
+    change = json.loads(KEEP)
+    change["final"].update(action=action, option_id=option_id)
+    return json.dumps(change)
+
+
+def result_of(world):
+    [result] = json.loads((world.tmp / "out" / "results.json").read_text())["results"]
+    return result
+
+
+def test_a_vm_whose_app_can_move_goes_through_the_command(world, repo):
+    repo({"requirements.txt": "fastapi\n", "main.py": APP})
+    payload = vm_payload(repoPath=str(repo.path))
+    payload["metrics"] = [window([metric("Percentage CPU", avg=2, p95=4, max=6),
+                                  metric("Available Memory Percentage", min=74)])]
+    world.llm = Scripted(responses=[choose("functions:flex-512", "migrate"),
+                                    '{"final": {"blockers": []}}'])
+    assert world.run(world.input(payload)) == 0
+    result = result_of(world)
+    assert result["outcome"] == "migrate" and result["code_checked"]
+    assert result["scan"]["entry"] == "main.py" and result["move"]["name"] == "web-vm-01-func"
+    assert ("eastus", "USD") in world.priced
+
+
+@pytest.mark.parametrize("option_id, action, target, money", [
+    ("memory:512", "modify", "Flex Consumption, 512 MB", "saves 0.00"),
+    ("vm:Standard_D4as_v5", "migrate", "Standard_D4as_v5", "saves 59.84")])
+def test_a_function_app_goes_through_the_command(world, capsys, repo, option_id, action,
+                                                 target, money):
+    repo({"function_app.py": "import azure.functions as func\napp = func.FunctionApp()\n\n"
+                             "@app.route()\ndef run(x): pass\n"})
+    payload = function_payload(repoPath=str(repo.path), userFacing=False)
+    payload["costs"][0]["monthlyCost"] = 200
+    world.llm = Scripted(responses=[choose(option_id, action), '{"final": []}'])
+    assert world.run(world.input(payload)) == 0
+    assert result_of(world)["outcome"] == action
+    assert (f"orders-func: {action}, Flex Consumption, 2048 MB to {target}, {money} USD "
+            "a month") in capsys.readouterr().out
 
 
 def test_a_result_for_a_person_does_not_change_the_exit_code(world, capsys):

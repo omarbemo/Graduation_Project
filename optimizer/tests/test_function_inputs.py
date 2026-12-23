@@ -2,10 +2,8 @@ import json
 
 import pytest
 
-from builders import (GB_HOUR, function_app, function_metrics, function_payload, metric,
-                      vm_payload)
+from builders import GB_HOUR, function_metrics, function_payload, metric, vm_payload
 from optimizer.function_inputs import is_function_app
-from optimizer.graph import review_all
 from optimizer.inputs import load_request
 
 COUNT, UNITS, MEMORY = "execution count", "execution units", "memory in use"
@@ -171,10 +169,3 @@ def test_a_bad_app_does_not_stop_the_others(tmp_path):
     app, vm = load_request(path)
     assert app.missing == [f"no {COUNT} data", f"no {UNITS} data"]
     assert vm.kind == "vm" and vm.load.cpu_p95 == 18
-
-
-def test_the_graph_does_not_review_function_apps_yet():
-    # No step is given anything to work with: none of them may be reached.
-    [result] = review_all([function_app()], deps=None).results
-    assert result.outcome == "needs_review"
-    assert result.problems == ["Function apps cannot be reviewed yet"]

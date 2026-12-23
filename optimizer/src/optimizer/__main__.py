@@ -20,6 +20,7 @@ from langchain_core.language_models import BaseChatModel
 
 from mini_rag.doc_index import DocIndex
 from optimizer.code_files import find_files
+from optimizer.code_scan import scan_app, scan_triggers
 from optimizer.decision import printable
 from optimizer.evaluate import check_names, load_examples, measure
 from optimizer.graph import Deps, review_all
@@ -27,7 +28,7 @@ from optimizer.inputs import load_request
 from optimizer.knowledge import (download, home, load_docs, load_sources, open_index,
                                  search_for)
 from optimizer.models import ReviewItem, ReviewResult, RunResult
-from optimizer.prices import vm_hourly
+from optimizer.prices import function_prices, vm_hourly
 from optimizer.report import write_json, write_pdf
 
 PROVIDERS = ("groq", "nvidia", "ollama")
@@ -140,8 +141,11 @@ def _prepare(args: argparse.Namespace, items: list[ReviewItem]) -> Deps:
     if any(item.repo_path for item in items) and not shutil.which("rg"):
         print("ripgrep (rg) is not installed, so related files cannot be searched.",
               file=sys.stderr)
-    return Deps(llm=llm, hourly=vm_hourly, search=partial(search_for, index),
-                find_files=partial(find_files, llm=llm))
+    return Deps(llm=llm, hourly=vm_hourly, function_prices=function_prices,
+                scan_app=lambda item: scan_app(item.repo_path, item.app_path),
+                scan_triggers=lambda item: scan_triggers(item.repo_path, item.app_path),
+                search=partial(search_for, index), find_files=partial(find_files, llm=llm))
+
 
 def _input(path: Path) -> list[ReviewItem]:
     try:
@@ -223,9 +227,10 @@ def _line(result: ReviewResult, currency: str) -> str:
     chosen = result.chosen
     if not chosen or chosen.action == "keep":
         return line
+    today = next(o.target for o in result.options if o.id == "keep")
     said = "saves" if chosen.saving >= 0 else "costs"
     more = "" if chosen.saving >= 0 else " more"
-    return (f"{line}, {item.vm_size} to {chosen.target}, "
+    return (f"{line}, {today} to {chosen.target}, "
             f"{said} {abs(chosen.saving):.2f} {currency}{more} a month")
 
 

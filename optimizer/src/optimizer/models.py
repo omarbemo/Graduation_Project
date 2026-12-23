@@ -129,6 +129,14 @@ class AppScan(BaseModel):
     digests: dict[str, str] = {}           # SHA-256 of `files` and requirements.txt as checked
 
 
+class CodeCheck(BaseModel):
+    """What the model found when it read the app's code before a move."""
+    clear: bool                            # it read all of the code and found nothing
+    blockers: list[Finding]
+    problem: str = ""                      # why the code could not be checked
+    calls: int                             # model calls, also those that failed
+
+
 class Move(BaseModel):
     """The files of a move to Azure Functions, and what has to be done with them."""
     name: str                              # the Function app's, and the move's folder
@@ -156,8 +164,12 @@ class ReviewResult(BaseModel):
     reasons: list[CitedReason] = []
     risks: list[str] = []
     files: CodeFiles | None = None         # None: not looked for
+    scan: AppScan | None = None            # of a VM's app; None without a repository
+    code_checked: bool = False             # the model read the code and found no blocker
+    move: Move | None = None               # only for a move to Azure Functions
     problems: list[str] = []               # why there is no decision
-    calls: int = 0                         # model calls to decide; file search not counted
+    calls: int = 0                         # model calls, also to check the code; not the
+                                           # ones of the file search
 
 
 class RunResult(BaseModel):

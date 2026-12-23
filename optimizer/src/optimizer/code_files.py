@@ -55,7 +55,7 @@ def _for_locator(item: ReviewItem) -> dict:
     # The locator puts the category into its prompt and searches for the group.
     category = " ".join(str(resource.get("category") or "").split())
     if not category or names_subscription(item, category):
-        category = "virtual_machine"
+        category = "function_app" if item.kind == "function_app" else "virtual_machine"
     resource["category"] = category
     found = re.search(r"/resourceGroups/([^/]+)", item.azure_resource_id, re.IGNORECASE)
     group = str(resource.get("resourceGroup") or (found[1] if found else ""))

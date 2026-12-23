@@ -7,7 +7,8 @@ import pytest
 
 import optimizer.code_files as code_files
 from ai_service.locator.models import Evidence, FileCandidate, LocatorResult
-from builders import FAILS, VM_ID, Scripted, vm, vm_payload
+from builders import (FAILS, VM_ID, Scripted, function_app, function_payload, vm,
+                      vm_payload)
 from optimizer.code_files import find_files
 
 CHANGE = "resize Standard_D4s_v5 to Standard_D2s_v5"
@@ -132,6 +133,18 @@ def test_the_locator_gets_a_completed_copy(repo, monkeypatch):
     assert resource.tags == {"env": "prod", "count": "1234"}
     assert seen["allow_inferred"] is True
     assert reviewed.raw == before
+
+
+def test_a_function_app_is_searched_as_one(repo):
+    """Its category decides which file names the locator looks for."""
+    resource = function_payload()["resources"][0]
+    (repo / "app").mkdir()
+    (repo / "app" / "deploy.tf").write_text('name = "orders-func"\n')
+    (repo / "app" / "host.json").write_text("{}")
+    llm = Scripted(responses=[NOTHING_KEPT])
+    found = find_files(function_app(repo_path=repo, raw=resource), CHANGE, llm)
+    assert {f.path for f in found.files} == {"app/deploy.tf", "app/host.json"}
+    assert "category=function_app" in llm.seen[0][1].content
 
 
 def test_given_category_and_group_are_kept(repo, monkeypatch):

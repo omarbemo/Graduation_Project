@@ -274,7 +274,8 @@ def _load(result: ReviewResult) -> list:
     changes = result.outcome in CHANGES
     rows = [["", "Today", *(["After the change"] if changes else []), "Limit"]]
     for key, value in chosen.expected.items():
-        rows.append([DIMENSIONS.get(key, key), f"{today[key]:.1f}%",
+        rows.append([DIMENSIONS.get(key, key),
+                     f"{today[key]:.1f}%" if key in today else "-",
                      *([f"{value:.1f}%"] if changes else []),
                      f"{chosen.limits[key]:g}%"])
     widths = [110, 120, 152, 120] if changes else [160, 182, 160]
